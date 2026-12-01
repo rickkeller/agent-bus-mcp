@@ -114,6 +114,15 @@ def test_text_and_deadline_are_checked_before_the_ask_leaves() -> None:
             ask("nats://127.0.0.1:1", work="alpha", text="who owns the fix?", timeout_s=bad_deadline)
 
 
+def test_the_ask_deadline_is_bounded_by_the_parked_call_ceiling() -> None:
+    # wait_unread parks at most 25 s; ask waits no longer, so no call can
+    # outlive the parked-call contract (25 is in, anything above refuses).
+    for over in (25.5, 26, 26.5, 300):
+        with pytest.raises(QueueRefused) as info:
+            ask("nats://127.0.0.1:1", work="alpha", text="who owns the fix?", timeout_s=over)
+        assert "ceiling" in str(info.value)
+
+
 def test_one_queue_group_takes_each_ask_so_two_listeners_give_one_answer(nats_server: str) -> None:
     first = _Listener(nats_server, "alpha", answer="first answer")
     second = _Listener(nats_server, "alpha", answer="second answer")
@@ -140,7 +149,7 @@ def test_one_queue_group_takes_each_ask_so_two_listeners_give_one_answer(nats_se
 
 def test_nobody_listening_fails_at_once_with_no_responders(nats_server: str) -> None:
     started = time.monotonic()
-    result = ask(nats_server, work="alpha", text="is anyone there?", timeout_s=30)
+    result = ask(nats_server, work="alpha", text="is anyone there?", timeout_s=25)
     elapsed = time.monotonic() - started
     assert result == {"status": "no_responders", "answer": None}
     assert elapsed < 10
@@ -166,7 +175,7 @@ def test_a_dead_server_is_refused_quickly() -> None:
         dead_port = int(probe.getsockname()[1])
     started = time.monotonic()
     with pytest.raises(nats.errors.NoServersError):
-        ask(f"nats://127.0.0.1:{dead_port}", work="alpha", text="is anyone there?", timeout_s=30)
+        ask(f"nats://127.0.0.1:{dead_port}", work="alpha", text="is anyone there?", timeout_s=25)
     assert time.monotonic() - started < 20
 
 
@@ -200,7 +209,7 @@ def test_the_ask_tool_answers_and_creates_no_board_post(tmp_path: Path, nats_ser
 def test_the_ask_tool_reports_no_responders_and_timeout(tmp_path: Path, nats_server: str) -> None:
     app = MCPApplication(DurableQueue(tmp_path / "state", producer_id="producer", worker_id="worker"), "synthetic-secret", None, nats_server)
     started = time.monotonic()
-    quiet = _call(app, "ask", {"work": "alpha", "text": "anyone?", "timeout_s": 30})
+    quiet = _call(app, "ask", {"work": "alpha", "text": "anyone?", "timeout_s": 25})
     elapsed = time.monotonic() - started
     assert quiet["result"]["structuredContent"] == {"status": "no_responders", "answer": None}
     assert elapsed < 10

@@ -1,6 +1,7 @@
 """The board watcher example: turn-command quoting, idle backoff, failure backoff, and the hourly cap."""
 
 import importlib.util
+import json
 import urllib.error
 from pathlib import Path
 
@@ -246,3 +247,122 @@ def test_run_once_fails_only_after_the_last_attempt(tmp_path: Path) -> None:
     assert bw.watch(config, once=True, call=call, turn=lambda posts: True, sleep=sleeps.append) == 1
     assert len(calls) == bw.ONCE_MAX_ATTEMPTS
     assert sleeps == [bw.ONCE_RETRY_SECONDS] * (bw.ONCE_MAX_ATTEMPTS - 1)
+
+
+def test_a_claimable_only_hint_sleeps_instead_of_spinning(tmp_path: Path) -> None:
+    """A ready hint with claimable (or a held lease) and no unread boards used
+    to fire the same hint again at once with no sleep, hammering the door.
+    Now it backs off like any other hint with nothing new to act on."""
+    config = _config(tmp_path, AGENT_BUS_IDLE_BACKOFF_SECONDS="60")
+
+    class ClaimableDoor:
+        def __init__(self) -> None:
+            self.waits = 0
+
+        def __call__(self, name: str, arguments: dict) -> dict:
+            assert name == "wait_unread"
+            self.waits += 1
+            return {"status": "ready", "unread_boards": [], "claimable": True, "holding_lease": False}
+
+    door, turns, sleeps = ClaimableDoor(), [], []
+    bw.watch(config, once=False, call=door, turn=lambda posts: turns.append(posts) or True,
+             sleep=sleeps.append, max_cycles=3)
+    assert turns == []  # a claimable task is not this watcher's work
+    assert door.waits == 3
+    assert sum(sleeps) == pytest.approx(180)  # one 60 s idle backoff between cycles, in 5 s rechecks
+    assert max(sleeps) <= 5
+
+
+class _PagedDoor:
+    """poll_unread that mimics the real door: the 20 oldest unread per page,
+    next_after pointing at the page's last post; unacked posts stay unread."""
+
+    def __init__(self, posts: list[dict]) -> None:
+        self.posts = posts  # server-side unread, never acked by this fake
+        self.polls: list[dict] = []
+
+    def __call__(self, name: str, arguments: dict) -> dict:
+        if name == "wait_unread":
+            return {
+                "status": "ready" if self.posts else "timeout",
+                "unread_boards": sorted({p["board"] for p in self.posts}),
+                "claimable": False,
+                "holding_lease": False,
+            }
+        if name == "poll_unread":
+            self.polls.append(dict(arguments))
+            unread = sorted((p for p in self.posts if p["board"] == arguments["board"]), key=lambda p: p["seq"])
+            after = arguments.get("after")
+            if after:
+                position = next((i for i, p in enumerate(unread) if p["post_id"] == after), None)
+                unread = [] if position is None else unread[position + 1:]
+            page, rest = unread[:20], unread[20:]
+            result: dict = {"posts": page}
+            if rest:
+                result["next_after"] = page[-1]["post_id"]
+            return result
+        raise AssertionError(name)
+
+
+def test_all_unread_posts_beyond_the_first_page_reach_the_turn(tmp_path: Path) -> None:
+    config = _config(tmp_path, AGENT_BUS_IDLE_BACKOFF_SECONDS="1")
+    door = _PagedDoor([_post(n) for n in range(1, 26)])  # 25 unread: two pages
+    turns, sleeps = [], []
+    bw.watch(config, once=False, call=door, turn=lambda posts: turns.append(posts) or True,
+             sleep=sleeps.append, max_cycles=1)
+    assert turns and [p["seq"] for p in turns[0]] == list(range(1, 26))
+    assert [call.get("after") for call in door.polls] == [None, door.posts[19]["post_id"]]
+
+
+def test_pages_behind_already_seen_posts_are_still_fetched(tmp_path: Path) -> None:
+    """The repro: 25 unacked delivered 20 at a time, nothing acked — pages
+    21-25 starved behind the same first page of already-seen posts."""
+    config = _config(tmp_path, AGENT_BUS_IDLE_BACKOFF_SECONDS="1")
+    door = _PagedDoor([_post(n) for n in range(1, 26)])
+    (config.state / "watched.json").write_text(
+        json.dumps({"seen": [p["post_id"] for p in door.posts[:20]]}),  # the turn handled and marked page one
+        encoding="utf-8",
+    )
+    turns, sleeps = [], []
+    bw.watch(config, once=False, call=door, turn=lambda posts: turns.append(posts) or True,
+             sleep=sleeps.append, max_cycles=1)
+    assert [p["seq"] for p in turns[0]] == list(range(21, 26))  # the starved posts, delivered at last
+
+
+def test_the_turn_environment_strips_the_watchers_agent_bus_variables(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The turn must not inherit the watcher's door URL, bearer, or boards:
+    a turn that reused them could call the door as this watcher's endpoint."""
+    state = tmp_path / "watch"
+    state.mkdir()
+    (state / "watch.env").write_text("EXTRA_FOR_TURN=1\n")
+    monkeypatch.setenv("AGENT_BUS_DOOR_URL", "https://door.example.invalid/room/mcp")
+    monkeypatch.setenv("AGENT_BUS_BEARER", "not-a-real-token")
+    monkeypatch.setenv("KEEP_ME", "yes")
+    config = bw.Config(state, environ={"AGENT_BUS_DOOR_URL": ENV["AGENT_BUS_DOOR_URL"], "AGENT_BUS_BEARER": ENV["AGENT_BUS_BEARER"]})
+    child_env = config.turn_environ()
+    assert not [key for key in child_env if key.startswith("AGENT_BUS_")]
+    assert child_env["KEEP_ME"] == "yes"  # ordinary variables pass through
+    assert child_env["EXTRA_FOR_TURN"] == "1"  # watch.env non-bus keys are added on top
+
+
+def test_the_turn_process_actually_runs_without_agent_bus_variables(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    state = tmp_path / "watch"
+    state.mkdir()
+    monkeypatch.setenv("AGENT_BUS_DOOR_URL", ENV["AGENT_BUS_DOOR_URL"])
+    monkeypatch.setenv("AGENT_BUS_BEARER", ENV["AGENT_BUS_BEARER"])
+    monkeypatch.delenv("AGENT_BUS_TURN_CWD", raising=False)
+    config = bw.Config(state)
+    config.turn_command = "sh -c 'test -z \"$AGENT_BUS_DOOR_URL\"'"
+    assert bw.start_turn(config, []) is True  # the child saw no AGENT_BUS_* variable
+
+
+def test_old_notice_files_are_pruned_to_the_newest_ten(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    for stamp in range(1000, 1013):  # 13 old notices
+        (config.state / f"notice-{stamp}.json").write_text("{}", encoding="utf-8")
+    config.turn_command = "true"
+    assert bw.start_turn(config, []) is True
+    names = sorted(path.name for path in config.state.glob("notice-*.json"))
+    assert len(names) == 10
+    assert names[-1].startswith("notice-") and names[-1] != "notice-1012.json"  # the new notice is newest
+    assert names[0] == "notice-1004.json"  # 1000-1003 were deleted, the newest ten old ones stay

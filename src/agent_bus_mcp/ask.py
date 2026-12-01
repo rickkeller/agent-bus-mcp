@@ -11,7 +11,7 @@ from typing import Any
 import nats
 from nats import errors as nats_errors
 
-from .queue import MAX_QUESTION_BYTES, QueueRefused, _text_reason
+from .queue import MAX_QUESTION_BYTES, WAIT_LIMIT_SECONDS, QueueRefused, _text_reason
 
 SUBJECT_PREFIX = "ask"
 QUEUE_GROUP = "agent-bus"
@@ -32,7 +32,9 @@ def ask(url: str, *, work: object, text: object, timeout_s: object) -> dict:
     {"status": "no_responders", "answer": None} at once when nobody is
     listening, and {"status": "timeout", "answer": None} when a listening
     queue member stays silent and the deadline passes. The ask touches no
-    queue state: it is not a board post, a task, or a consultation.
+    queue state: it is not a board post, a task, or a consultation. The
+    wait is bounded by the same ceiling wait_unread parks under (25 s), so
+    an ask cannot park a caller past the parked-call contract.
     """
     subject = ask_subject(work)
     reason = _text_reason(text, MAX_QUESTION_BYTES, "text")
@@ -42,6 +44,8 @@ def ask(url: str, *, work: object, text: object, timeout_s: object) -> dict:
         raise QueueRefused("text is empty")
     if type(timeout_s) not in (int, float) or not math.isfinite(timeout_s) or timeout_s <= 0:
         raise QueueRefused("timeout_s is invalid")
+    if timeout_s > WAIT_LIMIT_SECONDS:
+        raise QueueRefused(f"timeout_s is above the {WAIT_LIMIT_SECONDS} second parked-call ceiling")
     if type(url) is not str or not url:
         raise QueueRefused("ask is not configured")
     return _run(_ask_once(url, subject, text, float(timeout_s)))

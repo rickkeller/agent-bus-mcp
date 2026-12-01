@@ -8,6 +8,8 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
+
 from agent_bus_mcp.endpoints import open_endpoint, post_board
 from agent_bus_mcp.mcp import TOOLS
 from agent_bus_mcp.queue import QueueRefused
@@ -1076,3 +1078,29 @@ def _command(env: dict[str, str], directory: Path, port: int, endpoint: str, too
     for name, value in flags.items():
         command.extend(["--" + name.replace("_", "-"), str(value)])
     return command
+
+
+def test_the_remote_treats_both_saved_delivery_values_as_delivered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The write-first door saves delivered="live"; pre-write-first history
+    saved "nats". The remote door must report delivered for both, since
+    mcp.py accepts both."""
+    config = tmp_path / "endpoints.json"
+    config.write_text(
+        json.dumps({
+            "endpoints": ["north", "south"],
+            "allow": [{"from": "north", "to": "south", "kinds": ["chat"]},
+                      {"from": "south", "to": "north", "kinds": ["chat"]}],
+            "boards": [{"id": "pair", "members": ["north", "south"]}],
+        }),
+        encoding="utf-8",
+    )
+    queue = open_endpoint(tmp_path / "state", config, "north")
+    for saved, expected in (("live", "delivered"), ("nats", "delivered"), ("posted", "posted")):
+        def fake_post_board(*arguments, **keyword):
+            return {
+                "delivered": saved, "post_id": "post_" + "a" * 32, "board": "pair",
+                "author": "north", "text": "hi", "seq": 1, "handoff_id": None,
+            }
+        monkeypatch.setattr("agent_bus_mcp.remote.post_board", fake_post_board)
+        result = _mutate(queue, config, "post_board", {"board": "pair", "text": "hi", "key": f"k-{saved}"})
+        assert result["status"] == expected

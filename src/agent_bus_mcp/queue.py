@@ -23,6 +23,20 @@ MAX_QUESTION_BYTES = 2048
 MAX_ANSWER_BYTES = 2048
 MAX_ORIGIN_REF_BYTES = 256
 MAX_CONSULTATION_SECONDS = 86400
+# The one ceiling for every parked call: wait_unread holds 1..25 seconds and
+# ask waits no longer, so one slow call cannot pin a caller beyond the
+# parked-call contract.
+WAIT_LIMIT_SECONDS = 25
+# One board-text ceiling, shared by the door and the live offer payload.
+BOARD_TEXT_BYTES = 8192
+# The offer payload carries a post's text plus the kind/board/author/key/
+# post_id/seq fields, and the live offer encodes ASCII-only, so the text
+# grows while escaping: a quotable ASCII byte doubles (1 to 2), but a
+# 2-byte character or one half of a surrogate pair becomes a 6-byte
+# \uXXXX escape (up to 3x its raw bytes). The post cap itself is measured
+# in UTF-8 bytes, so the worst case is 3 * BOARD_TEXT_BYTES; the field
+# margin sits on top.
+MAX_OFFER_PAYLOAD_BYTES = 3 * BOARD_TEXT_BYTES + 512
 LEASE_SECONDS = 900
 _TASK_PREFIX = "task_"
 _LEASE_PREFIX = "lease_"

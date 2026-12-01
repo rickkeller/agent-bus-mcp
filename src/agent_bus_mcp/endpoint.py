@@ -9,6 +9,7 @@ import sys
 
 from .endpoints import (
     file_accepted,
+    fire_task_done,
     open_endpoint,
     post_board,
     post_chat,
@@ -118,12 +119,18 @@ def main(argv: list[str] | None = None) -> int:
                 notify_url=os.environ.get("AGENT_BUS_NATS_URL") or None,
             )
         elif command == "complete-handoff":
-            result = queue.finish(
-                task_id=_flag(rest, "--id"),
+            task_id = _flag(rest, "--id")
+            outcome = queue.finish(
+                task_id=task_id,
                 lease_id=_flag(rest, "--lease"),
                 result=_flag(rest, "--text"),
                 failed=False,
             )
+            # finish() returns a status string; the wake fires only on a
+            # real transition, and a replay prints without TypeError. The
+            # main() tail flushes queued webhook wakes either way.
+            fire_task_done(queue, Path(_need("AGENT_BUS_CONFIG")), task_id=task_id, outcome=outcome)
+            result = {"status": outcome}
         else:
             raise QueueRefused()
     except QueueRefused as exc:

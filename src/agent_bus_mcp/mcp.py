@@ -14,10 +14,12 @@ from typing import Any
 
 from .ask import ask
 from .webhook import check_config as check_webhooks
-from .endpoints import BOARD_PAGE_LIMIT, ack_board, open_endpoint, poll_unread, post_board, promote_board, read_board_page, wait_unread
+from .endpoints import BOARD_PAGE_LIMIT, ack_board, fire_task_done, open_endpoint, poll_unread, post_board, promote_board, read_board_page, wait_unread
 from .queue import DurableQueue, QueueRefused
 
-MAX_BODY_BYTES = 16 * 1024
+# A JSON-RPC body may hold an 8 KB post JSON-escaped (quotes and newlines
+# count), so one ceiling for both doors, with headroom.
+MAX_BODY_BYTES = 64 * 1024
 _LOG = logging.getLogger("agent_bus_mcp.request")
 TOOLS = (
     {"name": "claim_task", "description": "Claim one pending or expired-lease task for the configured worker. No arguments. On success returns status=claimed with task_id, goal, references, lease_id, and lease_expires_at for a 900-second lease. A task promoted from a board also includes board and post_id. If none is available returns status=empty.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
@@ -106,7 +108,12 @@ class MCPApplication:
             request = json.loads(body)
             # This stateless endpoint explicitly rejects JSON-RPC batches. It
             # supports one request per HTTP POST, avoiding partial batch effects.
-            response = _error(None) if isinstance(request, list) else self._dispatch(request)
+            # Dispatch runs off the event loop (it can park for up to 25 s in a
+            # wait_unread or ask), so one slow call never freezes other requests
+            # on this server. Cross-request state stays under its own locks: the
+            # queue flock is taken per open file descriptor, and availability's
+            # waiter bookkeeping is thread-aware (threading.Lock/Condition).
+            response = _error(None) if isinstance(request, list) else await asyncio.to_thread(self._dispatch, request)
         except QueueRefused as exc:
             request_id = request.get("id") if isinstance(request, dict) and "id" in request else None
             response = _error(request_id, message=str(exc))
@@ -158,9 +165,13 @@ class MCPApplication:
             claimed = self.queue.claim()
             result = {"status": "empty"} if claimed is None else {"status": "claimed", **claimed}
         elif name == "complete_task" and set(arguments) == {"task_id", "lease_id", "result"}:
-            result = {"status": self.queue.finish(task_id=arguments["task_id"], lease_id=arguments["lease_id"], result=arguments["result"], failed=False), "task_id": arguments["task_id"]}
+            status = self.queue.finish(task_id=arguments["task_id"], lease_id=arguments["lease_id"], result=arguments["result"], failed=False)
+            self._fire_task_done(arguments["task_id"], status)
+            result = {"status": status, "task_id": arguments["task_id"]}
         elif name == "fail_task" and set(arguments) == {"task_id", "lease_id"}:
-            result = {"status": self.queue.finish(task_id=arguments["task_id"], lease_id=arguments["lease_id"], result=None, failed=True), "task_id": arguments["task_id"]}
+            status = self.queue.finish(task_id=arguments["task_id"], lease_id=arguments["lease_id"], result=None, failed=True)
+            self._fire_task_done(arguments["task_id"], status)
+            result = {"status": status, "task_id": arguments["task_id"]}
         elif name == "read_result" and set(arguments) == {"task_id"}:
             result = self.queue.read_result(arguments["task_id"])
         elif name == "claim_question" and not arguments:
@@ -238,6 +249,17 @@ class MCPApplication:
             arguments=arguments,
             notify_url=self.nats_url,
         )
+
+    def _fire_task_done(self, task_id: str, status: str) -> None:
+        """Wake the promoting endpoint's webhook once a task is terminal.
+
+        Fires only on the real transition (a replay returns already_* and
+        must not wake twice), and only when the door has a board config:
+        a plain producer/worker pair has no promoting endpoint to wake.
+        """
+        if self.board_config is None or status not in ("completed", "failed"):
+            return
+        fire_task_done(self.queue, self.board_config, task_id=task_id, outcome=status)
 
     @staticmethod
     def _wait_arguments(arguments: dict) -> bool:
@@ -402,7 +424,7 @@ def main(argv: list[str] | None = None) -> int:
         epilog="environment:\n" + listed,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.parse_args([] if argv is None else argv)
+    parser.parse_args(argv)  # None means sys.argv[1:], so --help does not start the server
     if identity_mode() == "ambiguous":
         raise SystemExit("required environment is invalid")
     missing = missing_env()

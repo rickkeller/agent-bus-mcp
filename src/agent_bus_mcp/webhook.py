@@ -31,7 +31,7 @@ from .queue import QueueRefused, _identity
 
 _LOG = logging.getLogger("agent_bus_mcp.webhook")
 
-EVENTS = ("board_post", "handoff")
+EVENTS = ("board_post", "handoff", "task_done")
 _ENTRY_KEYS = {"endpoint", "url", "events", "secret_file", "secret_env", "bearer_file", "bearer_env", "allow_http", "signature_format", "signature_header"}
 MAX_URL_BYTES = 2048
 MAX_PENDING = 256
@@ -139,7 +139,7 @@ def webhooks_from_config(document: object) -> tuple[Webhook, ...]:
             or len(set(events)) != len(events)
             or not all(event in EVENTS for event in events)
         ):
-            raise QueueRefused("%s events must name board_post and or handoff" % where)
+            raise QueueRefused("%s events must name board_post, handoff, and or task_done" % where)
         if not _source_ok(entry, "secret_file", "secret_env", True):
             raise QueueRefused("%s needs exactly one of secret_file or secret_env" % where)
         if not _source_ok(entry, "bearer_file", "bearer_env", False):
@@ -300,6 +300,45 @@ def fire_handoff(config: Path, *, board: str, post_id: str, task_id: str, author
             "task_id": task_id,
             "author": author,
         }
+        queued += _DISPATCHER.submit(hook, event)
+    return queued
+
+
+def fire_task_done(config: Path, record: dict, *, completer: str) -> int:
+    """Queue a task_done wake for the promoting endpoint's webhook.
+
+    The record carries ids only: task_id, handoff_id (the promoted task's
+    board link), board, post_id, producer_id (the endpoint that promoted
+    the handoff), outcome (completed or failed), and the post's seq when
+    the post record was readable. The result text stays behind
+    read_result; the receiver pulls it there. Never raises.
+    """
+    try:
+        hooks = load_webhooks(config)
+    except Exception as exc:
+        _LOG.warning("webhook config skipped: %s", exc)
+        return 0
+    queued = 0
+    for hook in hooks:
+        if (
+            "task_done" not in hook.events
+            or hook.endpoint != record.get("producer_id")
+            or hook.endpoint == completer
+        ):
+            continue
+        event = {
+            "event": "task_done",
+            "endpoint": hook.endpoint,
+            "task_id": record["task_id"],
+            "handoff_id": record.get("handoff_id"),
+            "board": record.get("board"),
+            "post_id": record.get("post_id"),
+            "outcome": record.get("outcome"),
+        }
+        if record.get("seq") is not None:
+            event["seq"] = record["seq"]
+        # the envelope adds timestamp and delivery_id; the woken side pulls
+        # the result itself with read_result
         queued += _DISPATCHER.submit(hook, event)
     return queued
 

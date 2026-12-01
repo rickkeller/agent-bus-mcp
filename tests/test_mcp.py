@@ -1,13 +1,15 @@
 import asyncio
 import inspect
 import json
+import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
 
 from agent_bus_mcp.endpoints import open_endpoint
-from agent_bus_mcp.mcp import MCPApplication, TOOLS, main, open_configured_queue
+from agent_bus_mcp.mcp import MAX_BODY_BYTES, MCPApplication, TOOLS, main, open_configured_queue
 from agent_bus_mcp.queue import DurableQueue
 
 
@@ -149,6 +151,68 @@ def test_mcp_authentication_and_task_lifecycle(tmp_path: Path) -> None:
     assert completed["result"]["structuredContent"]["status"] == "completed"
 
 
+def _pair_config(tmp_path: Path) -> Path:
+    path = tmp_path / "endpoints.json"
+    path.write_text(
+        """{
+  "endpoints": ["north", "south"],
+  "allow": [{"from": "north", "to": "south", "kinds": ["chat"]},
+            {"from": "south", "to": "north", "kinds": ["chat"]}],
+  "boards": [{"id": "pair", "members": ["north", "south"]}]
+}""",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_a_parked_wait_does_not_delay_a_concurrent_ping(tmp_path: Path) -> None:
+    """The dispatch runs off the event loop, so one parked wait_unread —
+    which holds its worker up to 25 s — must not freeze other callers:
+    a ping answers while the wait is still parked. Before the fix the
+    ping queued behind the wait for its whole hold."""
+    config = _pair_config(tmp_path)
+    queue = open_endpoint(tmp_path / "state", config, "north")
+    app = MCPApplication(queue, "synthetic-secret", board_config=config)
+    headers = [(b"authorization", b"Bearer synthetic-secret"), (b"content-type", b"application/json")]
+
+    def payload(request: dict) -> bytes:
+        return json.dumps({"jsonrpc": "2.0", "id": 1, **request}).encode()
+
+    async def call(body: bytes) -> list[dict]:
+        received = False
+        sent: list[dict] = []
+
+        async def receive() -> dict:
+            nonlocal received
+            if received:
+                return {"type": "http.disconnect"}
+            received = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        async def send(event: dict) -> None:
+            sent.append(event)
+
+        await app({"type": "http", "method": "POST", "path": "/mcp", "headers": headers}, receive, send)
+        return sent
+
+    async def harness() -> tuple[list[dict], list[dict]]:
+        wait = asyncio.create_task(call(payload({"method": "tools/call", "params": {"name": "wait_unread", "arguments": {"timeout_seconds": 3}}})))
+        ping = asyncio.create_task(call(payload({"method": "ping", "params": {}})))
+        await ping
+        # The ping finished while the wait is still parked: a blocking
+        # dispatch would leave the pinging call queued until the wait ended,
+        # so it could not complete while wait.done() is False.
+        assert not wait.done(), "the ping outlived the parked wait"
+        finished = await wait
+        return ping.result(), finished
+
+    ping, finished = asyncio.run(harness())
+    assert ping[0]["status"] == 200
+    assert json.loads(ping[1]["body"]) == {"jsonrpc": "2.0", "id": 1, "result": {}}
+    wait_result = json.loads(finished[1]["body"])["result"]["structuredContent"]
+    assert wait_result["status"] == "timeout"  # the wait truly parked for its hold
+
+
 def test_mcp_refuses_unknown_or_malformed_tools(tmp_path: Path) -> None:
     app = MCPApplication(DurableQueue(tmp_path, producer_id="producer", worker_id="worker"), "synthetic-secret")
     for params in (
@@ -189,7 +253,7 @@ def test_mcp_boundary_refusals_are_sanitized_and_bounded(tmp_path: Path) -> None
         response = _request(app, authorized, body)
         assert response[0]["status"] == 200
         assert json.loads(response[1]["body"]) == {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "request refused"}}
-    oversized = _request(app, authorized, b"x" * (16 * 1024 + 1))
+    oversized = _request(app, authorized, b"x" * (MAX_BODY_BYTES + 1))
     assert oversized[0]["status"] == 400
     assert oversized[0]["headers"][0] == (b"content-type", b"text/plain; charset=utf-8")
     assert oversized[1]["body"] == b"request refused"
@@ -198,14 +262,14 @@ def test_mcp_boundary_refusals_are_sanitized_and_bounded(tmp_path: Path) -> None
 def test_mcp_authenticates_before_wrong_method_or_path_body_read(tmp_path: Path) -> None:
     app = MCPApplication(DurableQueue(tmp_path, producer_id="producer", worker_id="worker"), "synthetic-secret")
     headers = [(b"authorization", b"Bearer synthetic-secret")]
-    stream = _request(app, headers, b"x" * (16 * 1024 + 1), method="GET", path="/mcp")
+    stream = _request(app, headers, b"x" * (MAX_BODY_BYTES + 1), method="GET", path="/mcp")
     assert stream[0]["status"] == 405
     assert (b"allow", b"POST") in stream[0]["headers"]
     assert stream[1]["body"] == b"method not allowed"
-    wrong_path = _request(app, headers, b"x" * (16 * 1024 + 1), method="POST", path="/wrong")
+    wrong_path = _request(app, headers, b"x" * (MAX_BODY_BYTES + 1), method="POST", path="/wrong")
     assert wrong_path[0]["status"] == 401
     assert wrong_path[1]["body"] == b"request refused"
-    missing = _request(app, [], b"x" * (16 * 1024 + 1), method="GET", path="/mcp")
+    missing = _request(app, [], b"x" * (MAX_BODY_BYTES + 1), method="GET", path="/mcp")
     assert missing[0]["status"] == 401
     assert missing[1]["body"] == b"request refused"
 
@@ -690,3 +754,47 @@ def test_http_graph_server_posts_and_promotes_for_its_bound_member(tmp_path: Pat
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=5)
+
+
+def test_the_clis_read_the_real_command_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """main(None) used parse_args([]): the installed `agent-bus doctor`
+    refused with 'the following arguments are required: command' and
+    `agent-bus-mcp --help` tried to start the server. None must mean
+    sys.argv[1:]."""
+    from agent_bus_mcp import mcp as mcp_module
+    from agent_bus_mcp.setup import main as setup_main
+
+    # the doctor must read a throwaway home, never a real ~/.agent-bus
+    monkeypatch.setenv("AGENT_BUS_HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["agent-bus", "doctor"])
+    result = setup_main(None)  # an argparse failure would raise SystemExit(2)
+    assert result in (0, 1)  # the doctor ran and reported what it found
+    monkeypatch.setattr(sys, "argv", ["agent-bus-mcp", "--help"])
+    with pytest.raises(SystemExit) as info:
+        mcp_module.main(None)
+    assert info.value.code == 0  # help printed; the server did not start
+
+
+def test_an_escaped_full_size_post_fits_the_body_limit(tmp_path: Path) -> None:
+    """An 8 KB post of quotes and newlines JSON-escapes to about 16 KB, right
+    at the old body ceiling, so the post died with a bare 400 before the
+    refusal logic ever saw it. The ceiling has real headroom now."""
+    config = tmp_path / "endpoints.json"
+    config.write_text(
+        """{
+  "endpoints": ["north", "south"],
+  "allow": [{"from": "north", "to": "south", "kinds": ["chat"]},
+            {"from": "south", "to": "north", "kinds": ["chat"]}],
+  "boards": [{"id": "pair", "members": ["north", "south"]}]
+}""",
+        encoding="utf-8",
+    )
+    queue = open_endpoint(tmp_path / "state", config, "north")
+    app = MCPApplication(queue, "synthetic-secret", board_config=config)
+    text = '"' * 4101 + "\n" * 4091  # 8192 raw bytes: the full board post
+    payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "post_board", "arguments": {"board": "pair", "text": text, "key": "escaped-1"}}}).encode()
+    assert len(payload) > 16 * 1024  # the escaping, not the text, is what grew
+    response = _request(app, [(b"authorization", b"Bearer synthetic-secret"), (b"content-type", b"application/json")], payload)
+    assert response[0]["status"] == 200
+    result = json.loads(response[1]["body"])["result"]["structuredContent"]
+    assert result["status"] == "posted"

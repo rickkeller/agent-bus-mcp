@@ -7,12 +7,13 @@ import secrets
 import time
 from pathlib import Path
 
-from .queue import DurableQueue, QueueRefused, RoutePolicy, _identity, _instant, _parse_stamp
+from .queue import BOARD_TEXT_BYTES as QUEUE_BOARD_TEXT_BYTES
+from .queue import DurableQueue, QueueRefused, RoutePolicy, WAIT_LIMIT_SECONDS, _claimed_board, _identity, _instant, _parse_stamp
 from . import webhook
 from .notify import board_subject, offer, publish_wake, task_subject, wake_subject_for_board
 
 CHAT_TTL_SECONDS = 86400
-BOARD_TEXT_BYTES = 8192
+BOARD_TEXT_BYTES = QUEUE_BOARD_TEXT_BYTES  # one ceiling, shared with the live offer
 BOARD_PAGE_LIMIT = 20
 _KINDS = {"chat": "consultation", "handoff": "task"}
 
@@ -455,7 +456,7 @@ def _task_flags_locked(queue: DurableQueue) -> tuple[bool, bool]:
     return claimable, holding
 
 
-_WAIT_LIMIT_SECONDS = 25
+_WAIT_LIMIT_SECONDS = WAIT_LIMIT_SECONDS
 
 # The live offer waits up to 2 seconds on a subscribed listener; the wake and
 # the bookkeeping add headroom. An offering mark older than this is what a
@@ -658,6 +659,45 @@ def promote_board(
     )
     _publish_task(notify_url, board, post_id, task_id, destination)
     return task_id
+
+
+def fire_task_done(queue: DurableQueue, config: Path | None, *, task_id: str, outcome: str) -> int:
+    """Queue a task_done webhook for the promoting endpoint, if any.
+
+    Call only after the task reached its terminal state: the task record
+    is read as already durable. The wake carries ids only; the receiver
+    pulls the result with read_result. Never raises, and returns the
+    number of wakes queued (a task that was not promoted from a board,
+    an unreadable record, or a config without webhooks queue zero).
+    """
+    if config is None or outcome not in ("completed", "failed"):
+        return 0
+    try:
+        task = queue._read(queue._path(task_id))
+    except QueueRefused:
+        return 0
+    if task.get("status") != outcome or not _claimed_board(task):
+        return 0
+    seq = None
+    handoff_id = task_id
+    try:
+        post = queue._read(queue.root / "boards" / str(task["board"]) / "posts" / ("%s.json" % task["post_id"]))
+        seq, handoff_id = post.get("seq"), post.get("handoff_id") or task_id
+    except QueueRefused:
+        pass  # the wake still goes out on what the task record carries
+    return webhook.fire_task_done(
+        config,
+        {
+            "task_id": task_id,
+            "board": task.get("board"),
+            "post_id": task.get("post_id"),
+            "producer_id": task.get("producer_id"),
+            "handoff_id": handoff_id,
+            "outcome": outcome,
+            "seq": seq,
+        },
+        completer=str(task.get("worker_id")),
+    )
 
 
 def _safe_key(key: object) -> bool:

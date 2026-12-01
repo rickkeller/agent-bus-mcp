@@ -27,6 +27,7 @@ from .availability import release, try_reserve, wait_for_change
 from .endpoints import (
     ack_board,
     availability_hint,
+    fire_task_done,
     open_endpoint,
     poll_unread,
     post_board,
@@ -36,7 +37,9 @@ from .endpoints import (
 from .queue import DurableQueue, QueueRefused, _caller_key
 from .webhook import check_config as check_webhooks
 
-MAX_BODY_BYTES = 16 * 1024
+# A JSON-RPC body may hold an 8 KB post JSON-escaped (quotes and newlines
+# count), so one ceiling for both doors, with headroom.
+MAX_BODY_BYTES = 64 * 1024
 _LOG = logging.getLogger("agent_bus_mcp.remote")
 _IDENTITY_FIELDS = {
     "agent_id",
@@ -218,6 +221,12 @@ def _wait_limit(arguments: dict) -> tuple[str | None, int]:
     return board, timeout
 
 
+def _fire_task_done(queue: DurableQueue, config: Path, task_id: str, status: str) -> None:
+    """Wake the promoting endpoint's webhook on the real transition only."""
+    if status in ("completed", "failed"):
+        fire_task_done(queue, config, task_id=task_id, outcome=status)
+
+
 def _mutate(queue: DurableQueue, config: Path, tool: str, arguments: dict) -> dict:
     if tool == "post_board":
         posted = post_board(
@@ -229,7 +238,9 @@ def _mutate(queue: DurableQueue, config: Path, tool: str, arguments: dict) -> di
             notify_url=os.environ.get("AGENT_BUS_NATS_URL") or None,
         )
         return {
-            "status": "delivered" if posted.get("delivered") == "nats" else "posted",
+            # "nats" is the pre-write-first saved value; "live" is what the
+            # write-first door saves today (mcp.py accepts both).
+            "status": "delivered" if posted.get("delivered") in ("nats", "live") else "posted",
             "post_id": posted["post_id"],
             "board": posted["board"],
             "author": posted["author"],
@@ -265,6 +276,7 @@ def _mutate(queue: DurableQueue, config: Path, tool: str, arguments: dict) -> di
             result=arguments["result"],
             failed=False,
         )
+        _fire_task_done(queue, config, arguments["task_id"], status)
         return {"status": status, "task_id": arguments["task_id"]}
     if tool == "fail_task":
         status = queue.finish(
@@ -273,6 +285,7 @@ def _mutate(queue: DurableQueue, config: Path, tool: str, arguments: dict) -> di
             result=None,
             failed=True,
         )
+        _fire_task_done(queue, config, arguments["task_id"], status)
         return {"status": status, "task_id": arguments["task_id"]}
     if tool == "read_result":
         return queue.read_result(arguments["task_id"])

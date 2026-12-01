@@ -11,6 +11,8 @@ import pytest
 
 from agent_bus_mcp import webhook
 from agent_bus_mcp.endpoint import main as endpoint_main
+from agent_bus_mcp.mcp import MCPApplication
+from agent_bus_mcp.queue import DurableQueue
 from agent_bus_mcp.endpoints import open_endpoint, post_board, promote_board
 from agent_bus_mcp.queue import QueueRefused
 
@@ -375,3 +377,114 @@ def test_bad_signature_settings_are_refused(tmp_path: Path, extra: dict, reason:
     hook = {"endpoint": "sleeper", "url": "https://hooks.example.com/x", "events": ["board_post"], **extra}
     with pytest.raises(QueueRefused, match=reason):
         webhook.check_config(_config(tmp_path, [hook]))
+
+
+def _promoted(tmp_path: Path, config: Path):
+    """One post, promoted to sleeper; the handoff wake is flushed away."""
+    poster = open_endpoint(tmp_path / "s", config, "poster")
+    posted = post_board(poster, config=config, board="pair", text="hand this off", key="k1")
+    webhook.flush(5)
+    task_id = promote_board(poster, config=config, board="pair", post_id=posted["post_id"], key="p1", to="sleeper")
+    webhook.flush(5)
+    sleeper = open_endpoint(tmp_path / "s", config, "sleeper")
+    return poster, sleeper, posted, task_id
+
+
+def _dispatch(app, name: str, arguments: dict):
+    return app._dispatch({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
+
+
+def test_complete_fires_one_task_done_to_the_promoter(tmp_path: Path, receiver: _Receiver) -> None:
+    config = _config(tmp_path, [_hook("poster", receiver.url, events=["task_done"])])
+    poster, sleeper, posted, task_id = _promoted(tmp_path, config)
+    app = MCPApplication(sleeper, "synthetic-secret", board_config=config)
+    lease = _dispatch(app, "claim_task", {})["result"]["structuredContent"]
+    assert lease["task_id"] == task_id
+    done = _dispatch(app, "complete_task", {"task_id": task_id, "lease_id": lease["lease_id"], "result": "finished, the words stay in read_result"})["result"]["structuredContent"]
+    assert done == {"status": "completed", "task_id": task_id}
+    assert receiver.wait(1)
+    call = receiver.calls[0]
+    body = call["body"]
+    payload = json.loads(body)
+    assert set(payload) == {
+        "event", "endpoint", "task_id", "handoff_id", "board", "post_id",
+        "outcome", "seq", "timestamp", "delivery_id", "coalesced",
+    }
+    assert payload["event"] == "task_done"
+    assert payload["endpoint"] == "poster"
+    assert payload["task_id"] == task_id
+    assert payload["handoff_id"] == task_id
+    assert payload["board"] == "pair"
+    assert payload["post_id"] == posted["post_id"]
+    assert payload["outcome"] == "completed"
+    assert payload["seq"] == posted["seq"]
+    assert "finished, the words stay in read_result" not in body.decode()  # ids only; no result text
+    header = {key.lower(): value for key, value in call["headers"].items()}
+    assert webhook.verify(SECRET, body, header["x-agent-bus-signature"])
+    assert not webhook.verify("wrong", body, header["x-agent-bus-signature"])
+    assert header["x-agent-bus-event"] == "task_done"
+    header["x-agent-bus-delivery"] == payload["delivery_id"]
+    assert webhook.flush(5)
+    # replaying the same completion writes nothing and wakes nothing
+    replay = _dispatch(app, "complete_task", {"task_id": task_id, "lease_id": lease["lease_id"], "result": "finished again"})["result"]["structuredContent"]
+    assert replay["status"] == "already_completed"
+    assert webhook.flush(5)
+    assert len(receiver.calls) == 1
+
+
+def test_fail_fires_outcome_failed(tmp_path: Path, receiver: _Receiver) -> None:
+    config = _config(tmp_path, [_hook("poster", receiver.url, events=["task_done"])])
+    _, sleeper, posted, task_id = _promoted(tmp_path, config)
+    app = MCPApplication(sleeper, "synthetic-secret", board_config=config)
+    lease = _dispatch(app, "claim_task", {})["result"]["structuredContent"]
+    done = _dispatch(app, "fail_task", {"task_id": task_id, "lease_id": lease["lease_id"]})["result"]["structuredContent"]
+    assert done["status"] == "failed"
+    assert receiver.wait(1)
+    payload = json.loads(receiver.calls[0]["body"])
+    assert payload["event"] == "task_done"
+    assert payload["outcome"] == "failed"
+    assert payload["board"] == "pair" and payload["post_id"] == posted["post_id"]
+    assert "result" not in payload
+
+
+def test_a_failing_webhook_never_rolls_back_the_completion(tmp_path: Path) -> None:
+    dead = _Receiver(status=500)
+    try:
+        config = _config(tmp_path, [_hook("poster", dead.url, events=["task_done"])])
+        poster, sleeper, _, task_id = _promoted(tmp_path, config)
+        app = MCPApplication(sleeper, "synthetic-secret", board_config=config)
+        lease = _dispatch(app, "claim_task", {})["result"]["structuredContent"]
+        done = _dispatch(app, "complete_task", {"task_id": task_id, "lease_id": lease["lease_id"], "result": "still done"})["result"]["structuredContent"]
+        assert done["status"] == "completed"  # the failure never reaches the task state
+        assert webhook.flush(10)
+        assert dead.calls  # the wake was attempted and given up on, nothing more
+        read = poster.read_result(task_id)
+        assert read["status"] == "completed" and read["result"] == "still done"
+    finally:
+        dead.close()
+
+
+def test_no_task_done_webhook_means_no_call(tmp_path: Path, receiver: _Receiver) -> None:
+    # A webhook exists, but only for the completer itself, on board_post:
+    # no task_done entry for the promoter, and never a wake to the completer.
+    config = _config(tmp_path, [_hook("sleeper", receiver.url, events=["board_post"])])
+    _, sleeper, _, task_id = _promoted(tmp_path, config)
+    # the setup's own board_post wake is unrelated to completion; drop it
+    receiver.calls.clear()
+    app = MCPApplication(sleeper, "synthetic-secret", board_config=config)
+    lease = _dispatch(app, "claim_task", {})["result"]["structuredContent"]
+    done = _dispatch(app, "complete_task", {"task_id": task_id, "lease_id": lease["lease_id"], "result": "quiet"})["result"]["structuredContent"]
+    assert done["status"] == "completed"
+    assert webhook.flush(5)
+    assert receiver.calls == []
+
+
+def test_a_plain_pair_door_completes_without_any_webhook(tmp_path: Path, receiver: _Receiver) -> None:
+    queue = DurableQueue(tmp_path / "pair", producer_id="producer", worker_id="worker")
+    task_id = queue.enqueue(goal="read", references=[], idempotency_key="t")
+    app = MCPApplication(queue, "synthetic-secret", board_config=None)
+    lease = app._dispatch({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "claim_task", "arguments": {}}})["result"]["structuredContent"]
+    done = _dispatch(app, "complete_task", {"task_id": lease["task_id"], "lease_id": lease["lease_id"], "result": "no board here"})["result"]["structuredContent"]
+    assert done["status"] == "completed"
+    assert webhook.flush(5)
+    assert receiver.calls == []  # no board config: nothing is sent, nothing raises

@@ -394,7 +394,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("run", help="Load the env file and start the loopback server.")
     endpoint_parser = sub.add_parser("endpoint", help="Load the env file and run one endpoint command.")
     endpoint_parser.add_argument("args", nargs=argparse.REMAINDER)
-    args = parser.parse_args([] if argv is None else argv)
+    args = parser.parse_args(argv)  # None means sys.argv[1:], so the CLI honors real arguments
     home = home_path()
     if args.command == "setup":
         return _setup_from_args(home, args)

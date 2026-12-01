@@ -8,8 +8,9 @@ never becomes the prompt itself. This never answers a live offer, never
 subscribes to NATS, and changes nothing on the server or network.
 
 Pacing keeps a stuck or failing turn from burning tokens:
-- a ready hint with nothing new (posts handled but not yet acked, or unread
-  on boards this watcher does not handle) waits AGENT_BUS_IDLE_BACKOFF_SECONDS,
+- a ready hint with nothing new to act on (posts handled but not yet acked,
+  unread on boards this watcher does not handle, or a claimable task or held
+  lease the watcher does not take) waits AGENT_BUS_IDLE_BACKOFF_SECONDS,
   rechecking for a genuinely new post every few seconds, instead of spinning;
 - a failed turn is retried after 30 s, then 60 s, 120 s, ... capped at 10 min;
 - at most AGENT_BUS_MAX_TURNS_PER_HOUR turns start in any rolling hour.
@@ -17,9 +18,10 @@ Pacing keeps a stuck or failing turn from burning tokens:
 The run-once check is short and bounded: one `wait_unread` of
 AGENT_BUS_ONCE_WAIT_SECONDS (default 2) instead of a full hold, retried
 up to AGENT_BUS_ONCE_MAX_ATTEMPTS (default 3) times with a backoff. A
-watcher that was just stopped leaves its open wait holding the door for
-up to WAIT_SECONDS — disconnect does not interrupt it — so one slow or
-failed call is not a verdict.
+watcher that was just stopped leaves its open wait parked in the server
+for up to WAIT_SECONDS — disconnect does not interrupt it — so one slow
+or failed call is not a verdict. (The server dispatches off its event
+loop, so a parked wait no longer serializes other door calls behind it.)
 """
 
 from __future__ import annotations
@@ -48,6 +50,12 @@ IDLE_RECHECK_SECONDS = 5
 MAX_TURNS_PER_HOUR = 12
 FAIL_BACKOFF_SECONDS = 30
 FAIL_BACKOFF_CAP_SECONDS = 600
+# poll_unread pages through unread one page at a time; a stopped turn or a
+# slow acker can stack up many pages, so this is the per-board page cap
+# (each page is BOARD_PAGE_LIMIT posts, so 50 pages = 1000 posts).
+_MAX_POLL_PAGES = 50
+# Old notice files the turns left behind; the newest this many stay.
+_NOTICE_KEEP = 10
 DEFAULT_PROMPT = (
     "A board watcher noticed unread board posts. Read {notice} and act on them: "
     "poll the board, answer what needs answering, then ack the handled posts. "
@@ -144,6 +152,18 @@ class Config:
             handle.write(line + "\n")
         print(line, flush=True)
 
+    def turn_environ(self) -> dict:
+        """The environment the turn process runs under.
+
+        The watcher's own AGENT_BUS_* variables (door URL, bearer, boards)
+        are stripped: a turn that inherited them could call the door as
+        this watcher's endpoint. The operator's non-AGENT_BUS_ watch.env
+        keys are added on top, so the turn still gets what it needs.
+        """
+        child_env = {key: value for key, value in os.environ.items() if not key.startswith("AGENT_BUS_")}
+        child_env.update(self.extra_env)
+        return child_env
+
 
 class Pacer:
     """Failure backoff and a rolling per-hour turn cap. Clock is injectable."""
@@ -219,6 +239,16 @@ def save_state(config: Config, seen: list[str]) -> None:
     tmp.replace(path)
 
 
+def prune_notices(state: Path, keep: int = _NOTICE_KEEP) -> None:
+    """Delete all but the newest `keep` notice-*.json files turns left behind."""
+    notices = sorted(state.glob("notice-*.json"), key=lambda path: path.name)
+    for stale in notices[:-keep] if len(notices) > keep else []:
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+
+
 def start_turn(config: Config, posts: list[dict]) -> bool:
     notice_path = config.state / f"notice-{int(time.time())}.json"
     notice_path.write_text(
@@ -228,9 +258,9 @@ def start_turn(config: Config, posts: list[dict]) -> bool:
         ),
         encoding="utf-8",
     )
+    prune_notices(config.state)  # the newest ten notices stay, this one among them
     command = build_turn_argv(config.turn_command, notice_path)
-    child_env = dict(os.environ)
-    child_env.update(config.extra_env)
+    child_env = config.turn_environ()
     config.log(f"starting turn: {command[0]} ... (notice {notice_path.name}, {len(posts)} post(s))")
     try:
         finished = subprocess.run(command, cwd=config.turn_cwd, check=False, env=child_env, timeout=config.turn_timeout)
@@ -276,12 +306,28 @@ def watch(config: Config, *, once: bool, call=None, turn=None, sleep=time.sleep,
         return True
 
     def fresh_posts(boards: list[str]) -> list[dict]:
-        return [
-            post
-            for board in boards
-            for post in list(call("poll_unread", {"board": board}).get("posts") or [])
-            if post.get("post_id") and post["post_id"] not in seen
-        ]
+        """The page holds the oldest unread, so follow next_after until the
+        unread pages are exhausted; unseen posts beyond the first 20 must
+        still reach the turn."""
+        result: list[dict] = []
+        for board in boards:
+            after: str | None = None
+            pages = 0
+            while True:
+                arguments: dict = {"board": board}
+                if after is not None:
+                    arguments["after"] = after
+                page = call("poll_unread", arguments)
+                result.extend(
+                    post
+                    for post in page.get("posts") or []
+                    if post.get("post_id") and post["post_id"] not in seen
+                )
+                after = page.get("next_after")
+                pages += 1
+                if not after or not isinstance(after, str) or pages >= _MAX_POLL_PAGES:
+                    break
+        return result
 
     while True:
         cycles += 1
@@ -299,10 +345,14 @@ def watch(config: Config, *, once: bool, call=None, turn=None, sleep=time.sleep,
                 sleep(5)
                 continue
             boards = config.boards or [b for b in hint.get("unread_boards") or [] if isinstance(b, str)]
-            fresh = fresh_posts(boards) if status == "ready" and hint.get("unread_boards") else []
-            if status == "ready" and hint.get("unread_boards") and not fresh:
-                # Level-triggered hint with nothing new: wait instead of spinning,
-                # but recheck often so a genuinely new post is not delayed long.
+            fresh = fresh_posts(boards) if status == "ready" else []
+            if status == "ready" and not fresh:
+                # A level-triggered hint with nothing new to act on: unread
+                # posts the turn already handled, unread boards this watcher
+                # does not handle, or a claimable task or held lease. All of
+                # these would fire the same hint again at once, so wait
+                # instead of spinning, but recheck often so a genuinely new
+                # post is not delayed long.
                 config.log(f"unread but nothing new; idle backoff {config.idle_backoff:g}s")
                 waited = 0.0
                 while waited < config.idle_backoff and not fresh:

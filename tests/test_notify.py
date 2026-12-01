@@ -228,3 +228,50 @@ def test_new_promotion_publishes_a_task_wake(tmp_path: Path, nats_url: str) -> N
         "task_id": task_id,
         "destination": "south",
     }
+
+
+def test_one_subject_token_uses_the_queue_identity_charset() -> None:
+    """queue.py _identity allows underscores; the wake and ask subjects must
+    name the same endpoints and boards it can."""
+    from agent_bus_mcp.notify import board_subject, task_subject, wake_subject_for_board
+
+    assert board_subject("my_board") == "board.my_board"
+    assert task_subject("worker_1") == "task.worker_1"
+    assert wake_subject_for_board("my_board") == "wake.board.my_board"
+    for bad in ("a.b", "a b", "a/b", "a+b", "", " north", "north "):
+        assert board_subject(bad) is None
+        assert task_subject(bad) is None
+        assert wake_subject_for_board(bad) is None
+    for wrong in (None, 7, b"pair"):
+        assert board_subject(wrong) is None
+
+
+def test_the_live_offer_takes_a_full_size_board_post(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The offer cap sat at 4096 B while a board post is 8192 B, so a full
+    post was never delivered live. The cap is derived from the board-text
+    ceiling; the live offer encodes ASCII-only, so the test covers the two
+    worst escapes, not just quoting."""
+    import agent_bus_mcp.notify as notify
+
+    dialed = []
+
+    def fake_run(coro):
+        coro.close()
+        dialed.append(1)
+        return "no_responders"
+
+    monkeypatch.setattr(notify, "_run", fake_run)
+    # quotable ASCII: every byte escapes to two, 8192 raw -> 16384 escaped
+    quoted = {"kind": "post", "board": "pair", "author": "north", "key": "k",
+              "post_id": "post_" + "f" * 32, "seq": 1,
+              "text": '"' * 4096 + "\n" * 4096}
+    assert notify.offer("nats://127.0.0.1:1", "board.pair", quoted) == "no_responders"
+    # non-ASCII: a 2-byte character escapes to 6 bytes -- 3x its raw bytes,
+    # so a full 8192-raw-byte post lands at 24576 escaped plus the fields
+    accented = {"kind": "post", "board": "pair", "author": "north", "key": "k",
+                "post_id": "post_" + "f" * 32, "seq": 1, "text": "ä" * 4096}
+    assert notify.offer("nats://127.0.0.1:1", "board.pair", accented) == "no_responders"
+    assert dialed == [1, 1]
+    # genuinely over the derived ceiling: refused without dialing
+    assert notify.offer("nats://127.0.0.1:1", "board.pair", {"text": "x" * 26000}) == "down"
+    assert dialed == [1, 1]

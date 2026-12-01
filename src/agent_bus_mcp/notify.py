@@ -12,7 +12,11 @@ import re
 import threading
 from typing import Any, Callable
 
-_TOKEN = re.compile(r"[A-Za-z0-9-]+")
+from .queue import MAX_OFFER_PAYLOAD_BYTES
+
+# One token like the queue's identity syntax (queue.py _identity), which
+# also allows underscores.
+_TOKEN = re.compile(r"[A-Za-z0-9_-]+")
 
 
 def board_subject(board: object) -> str | None:
@@ -54,7 +58,7 @@ def offer(url: str | None, subject: str | None, payload: dict, timeout_s: float 
         encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
     except (TypeError, ValueError):
         return "down"
-    if len(encoded) > 4096:
+    if len(encoded) > MAX_OFFER_PAYLOAD_BYTES:
         return "down"
     try:
         return _run(_offer_once(url, subject, encoded, timeout_s))

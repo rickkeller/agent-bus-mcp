@@ -120,14 +120,17 @@ def main(argv: list[str] | None = None) -> int:
             )
         elif command == "complete-handoff":
             task_id = _flag(rest, "--id")
-            result = queue.finish(
+            outcome = queue.finish(
                 task_id=task_id,
                 lease_id=_flag(rest, "--lease"),
                 result=_flag(rest, "--text"),
                 failed=False,
             )
-            # One-shot command: the main() tail flushes queued webhook wakes.
-            fire_task_done(queue, Path(_need("AGENT_BUS_CONFIG")), task_id=task_id, outcome=str(result["status"]))
+            # finish() returns a status string; the wake fires only on a
+            # real transition, and a replay prints without TypeError. The
+            # main() tail flushes queued webhook wakes either way.
+            fire_task_done(queue, Path(_need("AGENT_BUS_CONFIG")), task_id=task_id, outcome=outcome)
+            result = {"status": outcome}
         else:
             raise QueueRefused()
     except QueueRefused as exc:

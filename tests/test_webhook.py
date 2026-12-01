@@ -488,3 +488,35 @@ def test_a_plain_pair_door_completes_without_any_webhook(tmp_path: Path, receive
     assert done["status"] == "completed"
     assert webhook.flush(5)
     assert receiver.calls == []  # no board config: nothing is sent, nothing raises
+def test_complete_handoff_cli_fires_once_and_prints_the_status(tmp_path: Path, receiver: _Receiver, monkeypatch, capsys) -> None:
+    """The complete-handoff one-shot: queue.finish() returns a status string;
+    the CLI must print it and fire exactly one task_done — on the real
+    transition and, on a replay, print already_completed with no second wake.
+    (Regression: the CLI once indexed result["status"] on that string and
+    died after the task was already finished.)"""
+    config = _config(tmp_path, [_hook("poster", receiver.url, events=["task_done"])])
+    poster = open_endpoint(tmp_path / "s", config, "poster")
+    posted = post_board(poster, config=config, board="pair", text="hand it over", key="k1")
+    task_id = promote_board(poster, config=config, board="pair", post_id=posted["post_id"], key="p1", to="sleeper")
+    webhook.flush(5)
+    receiver.calls.clear()
+    sleeper = open_endpoint(tmp_path / "s", config, "sleeper")
+    claimed = sleeper.claim()
+    assert claimed["task_id"] == task_id
+    monkeypatch.setenv("AGENT_BUS_STATE_DIR", str(tmp_path / "s"))
+    monkeypatch.setenv("AGENT_BUS_CONFIG", str(config))
+    monkeypatch.setenv("AGENT_BUS_ENDPOINT_ID", "sleeper")
+    monkeypatch.delenv("AGENT_BUS_NATS_URL", raising=False)
+    assert endpoint_main(["complete-handoff", "--id", task_id, "--lease", claimed["lease_id"], "--text", "the work is done words"]) == 0
+    printed = capsys.readouterr().out
+    assert '"status":"completed"' in printed
+    assert receiver.wait(1)
+    payload = json.loads(receiver.calls[0]["body"])
+    assert payload["event"] == "task_done" and payload["outcome"] == "completed"
+    assert "the work is done words" not in json.dumps(payload)  # ids only
+    assert webhook.flush(5)
+    # a replay prints already_completed and fires nothing further
+    assert endpoint_main(["complete-handoff", "--id", task_id, "--lease", claimed["lease_id"], "--text", "again"]) == 0
+    assert '"status":"already_completed"' in capsys.readouterr().out
+    assert webhook.flush(5)
+    assert len(receiver.calls) == 1

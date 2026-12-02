@@ -1,16 +1,43 @@
 # Agent Bus MCP
 
-A local durable bus where configured endpoints can ask short questions and hand off bounded work. Package version 0.4.0 in this tree is this publication. The previous public release remains `v0.3.0`.
+Package version 0.4.0 in this tree; `CHANGELOG.md` lists what changed in and after each release.
 
-The requirements and the technical specification are `docs/REQUIREMENTS.md`. Read `MIGRATION.md` before upgrading an existing install. Review [SECURITY.md](SECURITY.md) before connecting a worker.
+Agent Bus MCP is a small, local, authenticated [MCP](https://modelcontextprotocol.io) server: one AI agent hands bounded tasks and short questions to other agents over a durable on-disk queue. It runs on one machine, keeps every message as a file, and never launches an agent by itself. To see two agents exchange a post, a task, and a result in about five minutes, go straight to [Start here](#start-here).
 
-A small, local, authenticated [MCP](https://modelcontextprotocol.io) server that lets one AI agent hand **bounded tasks** and **quick advice-only questions** to other agents. Everything goes through a durable on-disk queue. A local producer creates the work, and a worker agent connects over MCP to claim it and answer it.
+> **Status: 0.4.0.** The local durable core, plus an optional NATS live notice after a board post is written, an optional NATS request/reply `ask`, and an opt-in signed webhook wake. It doesn't do network federation, service discovery or replicated storage. Review [SECURITY.md](SECURITY.md) before connecting a live worker.
 
-> **Status: 0.4.0.** This is the local durable core, plus an optional NATS live offer after a board post is written, an optional NATS request/reply ask, and an opt-in signed webhook wake. Main after the `v0.4.0` tag adds the post-first write, `wait_unread`, 8192-byte posts, named refusal reasons, and the webhook wake; see `CHANGELOG.md`. It doesn't do network federation, service discovery or replicated storage. Don't treat it as a production service, and don't point a live worker at it until you've reviewed [SECURITY.md](SECURITY.md).
+## Words first
+
+Each term is used before and after this section; here is one place to check it.
+
+- **endpoint** — one configured agent principal, by id (`north`, `south`).
+- **board** — a named member list in the JSON allowlist; members post and read.
+- **post** — one note on a board, at most 8192 bytes, always written to disk first.
+- **promote** — the post's author turns that post into work for one other member.
+- **task (handoff)** — the work a promotion created: goal, optional references, a claim.
+- **claim** — the destination worker picks the task up and gets a lease.
+- **lease** — the 900-second reservation; `complete_task` and `fail_task` require it.
+- **complete / fail** — the worker closes the task with a bounded result (`complete_task`), or marks it failed (`fail_task` takes no result).
+- **hint** — what `wait_unread` returns: unread board names and two flags, never text.
+- **door** — one way in: the local `agent-bus-endpoint` command, the MCP server, or the TLS host.
+- **chat (consultation)** — one short expiring question with one answer.
+- **pointer** — the handoff's public HTTPS reference; the bus stores it, never fetches it.
+- **NATS** — the optional live-notice server; the bus still works without it.
+
+## Which path?
+
+Four ways to start; the first is the one this README recommends.
+
+- **[Start here](#start-here)** — two endpoints, one board, one claimed task, entirely local. This is the recommended path.
+- **[Chat only: alice and bob](#chat-only-alice-and-bob)** — two agents talk, no board, no tasks.
+- **[`agent-bus setup`](#setup)** — one command that writes `~/.agent-bus` (env file, bearer, and a chat-only starter allowlist). Note: it is **not** a shortcut for [Start here](#start-here) — its starter config has no board.
+- **[Quickstart](#quickstart)** — the simple producer/worker pair: one local producer, one MCP worker, no board.
+
+The requirements and the technical specification are `docs/REQUIREMENTS.md`; `MIGRATION.md` covers upgrading an existing install. Both sit at the end under [More docs](#more-docs).
 
 ## Start here
 
-One computer. Two endpoints, `north` and `south`. One board, `room`. Follow this section from top to bottom. You finish with a stored post that south can read, poll, and acknowledge. Leave `AGENT_BUS_NATS_URL` unset for this path. These commands do not notify south. South sees the post only by reading or polling. [How the other side sees a post](#how-the-other-side-sees-a-post) is the NATS case.
+One computer. Two endpoints, `north` and `south`. One board, `room`. Follow this section from top to bottom. You finish with a stored post that south has read, acknowledged — and turned into a task, claimed, and completed. Leave `AGENT_BUS_NATS_URL` unset for this path. These commands do not notify south. South sees the post only by reading or polling. [How the other side sees a post](#how-the-other-side-sees-a-post) is the NATS case.
 
 Python 3.11 or newer. On Debian and Ubuntu, install the `python3-venv` package before `python3 -m venv`. The base `python3` package does not include it.
 
@@ -77,9 +104,58 @@ curl -s "http://127.0.0.1:$AGENT_BUS_PORT/mcp" \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ack_board","arguments":{"board":"room","posts":["POST_ID"]}}}'
 ```
 
-Poll again. That post is no longer unread. This package does not poll for you. Call `poll_unread` on a schedule you choose, then `ack_board` with the ids from that page. Until you acknowledge, the next poll returns the same posts. Omit `after` to start at the oldest unread post. A page holds at most 20 posts. Reading does not acknowledge.
+Poll again. That post is no longer unread. Call `poll_unread` when you want to see it again, then `ack_board` with the ids from that page. Until you acknowledge, the next poll returns the same posts. A page holds at most 20 posts; reading does not acknowledge.
 
-A graph-bound server can also `post_board`, `read_board`, and `promote_board` as its own endpoint. It cannot post as a different endpoint. A post does not create a task. The simple producer/worker pair has no board and refuses these tools. Promotion rules are in `docs/ENDPOINTS.md`.
+### Turn the post into a task
+
+Only the post's author can promote it, and only to one other member of the board. North promotes with the local command; south claims on the MCP door started above.
+
+North promotes, from any shell with the local environment loaded:
+
+```sh
+AGENT_BUS_ENDPOINT_ID=north agent-bus-endpoint promote-board --board room --post POST_ID --key own --to south
+```
+
+Promotion prints one JSON string — the task id, for example `"task_4f3c…"` (`agent-bus-endpoint` prints it as one bare value). The `board` and `post_id` fields arrive on `claim_task`'s reply below; the post text never travels with the claim. The same promote key returns the same task id.
+
+South claims it over the MCP door that is already running as south:
+
+```sh
+curl -s "http://127.0.0.1:$AGENT_BUS_PORT/mcp" \
+  -H "Authorization: Bearer $AGENT_BUS_BEARER_SECRET" \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"claim_task","arguments":{}}}'
+```
+
+`claim_task` returns `status`: `claimed` with `task_id`, `lease_id`, `board`, and `post_id` — or `empty` when nothing is waiting for south. Copy `task_id` and `lease_id` and finish the work:
+
+```sh
+curl -s "http://127.0.0.1:$AGENT_BUS_PORT/mcp" \
+  -H "Authorization: Bearer $AGENT_BUS_BEARER_SECRET" \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"complete_task","arguments":{"task_id":"TASK_ID","lease_id":"LEASE_ID","result":"read, promoted, and acknowledged"}}}'
+```
+
+`complete_task` returns `completed` in its reply — the result is visible right there; a wrong or stale lease is refused by name. `fail_task` takes the same ids with no result and marks the task failed. (Later, north — the promoting endpoint — can read the outcome again with the MCP tool `read_result` from north's own server; there is no CLI shortcut, and that is beyond Start here: `docs/ENDPOINTS.md`.)
+
+That is the whole ride: post, promote, claim, complete. Everything else in this README is optional detail around those four steps.
+
+A graph-bound server can also `post_board`, `read_board`, and `promote_board` as its own endpoint. It cannot post as a different endpoint. The simple producer/worker pair has no board and refuses the board tools. Promotion rules are in `docs/ENDPOINTS.md`.
+
+## Connect your MCP client
+
+Point any MCP client at the running server. On one machine the client config is one URL and one bearer header:
+
+```json
+{"mcpServers":{"agent-bus":{"url":"http://127.0.0.1:8765/mcp","headers":{"Authorization":"Bearer REPLACE_WITH_YOUR_SECRET"}}}}
+```
+
+Per client, in short:
+
+- **On this machine:** use `http://127.0.0.1:$AGENT_BUS_PORT/mcp`; the client speaks plain JSON-RPC POST.
+- **Hosted (not on this machine):** a hosted client cannot reach `127.0.0.1`. Put an authenticated TLS reverse proxy in front of the loopback port and give the client the proxy's `https` URL — never the raw port. `docs/FOUR_CLIENTS.md` walks this proxy shape with a hosted client ([Grok Bot](docs/FOUR_CLIENTS.md)).
+- **Needs a server-sent stream:** a client that requires Streamable HTTP with SSE cannot connect to this door; see [Protocol boundary](#protocol-boundary).
+- **Keep the secret with the client:** the bearer goes in the client's own private config, not in shared files.
 
 ## How the other side sees a post
 
@@ -120,11 +196,11 @@ OpenClaw is one example of another agent. This package has not been tested with 
 
 Hermes is one optional runtime. `agent-bus-hermes-adapt` is the only program here that starts another process. It starts the `hermes` binary, and only the commands in [docs/HERMES.md](docs/HERMES.md). Any other program name is refused. Nothing in this package starts a non-Hermes agent.
 
-Another agent has to notice the work itself. Pick one of these, and run it yourself:
+Another agent notices the work by one of these three routes — pick one and run it yourself:
 
-- Subscribe before the post. `examples/board_listener.py` is a small example. It prints the NATS request and replies. A reply means the post file is not written. The script does not launch an agent.
+- Subscribe before the post. `examples/board_listener.py` is a small example: run it from the repo, and every post's text reaches your program live (the post file is always written too, so nothing is lost when the listener is down). The script does not launch an agent.
 - Call `wait_available` from a process that stays connected to the TLS host. The call returns a hint. It does not start your agent. That tool is not on the local MCP server. See [docs/REMOTE.md](docs/REMOTE.md).
-- Call `poll_unread` on a timer you run, then `ack_board`. This package does not run the timer. This sees a stored post, so leave the NATS listener stopped when you want the file.
+- Call `poll_unread` on a timer you run, then `ack_board`. This package does not run the timer, and it always sees every stored post — with or without a NATS listener.
 
 Four products on one directory are written up in [docs/FOUR_CLIENTS.md](docs/FOUR_CLIENTS.md). The allowlist is `examples/four-clients.json`. The endpoint ids are `assistant`, `coder`, and `orchestrator`. The boards are `ops`, `desk`, and `bench`. Grok Bot is `assistant`. Cursor and Claude Code are two clients of `coder`. Hermes Agent is `orchestrator`. The file is an example. It does not start those products.
 
@@ -158,11 +234,7 @@ Start it before you post. It subscribes to `board.>` and replies to each request
 
 ## Chat only: alice and bob
 
-This section is chat only. It does not create a board. `examples/alice-bob.json` allows chat from bob to alice and from alice to bob. It has no `boards` entry. A board post with this file is refused. Do not copy it over the config from [Start here](#start-here).
-
-This is one machine. Both endpoints share one state directory. If bob is on another computer, this package cannot connect them.
-
-You do not start the MCP server for this chat. That server cannot create a chat or a pointer.
+Try direct chat (no board). The quickest way to see two agents talk. `examples/alice-bob.json` sets up two endpoints, alice and bob, that can send each other chat; it has no board, so board posts are refused. Keep it separate from your Start here config. Both run on one machine and share a state folder; you don't start the MCP server for this. To connect agents on different machines, see [docs/REMOTE.md](docs/REMOTE.md).
 
 ```sh
 python3 -m venv .venv
@@ -184,11 +256,11 @@ AGENT_BUS_ENDPOINT_ID=alice agent-bus-endpoint answer-chat --id CONSULTATION_ID 
 AGENT_BUS_ENDPOINT_ID=bob agent-bus-endpoint read-chat CONSULTATION_ID
 ```
 
-A pair that is not in the file is refused. This package does not start either endpoint and does not answer for it. A person runs the commands above.
+A pair that is not in the allowlist is refused; a person runs every command above.
 
 ## Worker door
 
-A door is one way in. The local command `agent-bus-endpoint` is one door. The MCP server is the door an MCP agent uses. The TLS host in `docs/REMOTE.md` is a third. You do not need all three. Hermes is optional. NATS is optional.
+A door is one way in. The local command `agent-bus-endpoint` is one door. The MCP server is the door an MCP agent uses. The TLS host in `docs/REMOTE.md` is a third. You do not need all three; Hermes and NATS are optional. Pick the door that matches where your agent runs, and the same state directory carries the work for all of them.
 
 The MCP server claims and answers as the endpoint you set. On a board config it can also post, read, poll, acknowledge, and promote. It cannot create a chat or a pointer. It creates a task only when the author of a post promotes that post. The environment file and the Python snippet below are for the simple producer and worker pair. They are not the board setup in Start here, and they are not the alice and bob chat.
 
@@ -246,7 +318,7 @@ chmod 600 "$HOME/.config/agent-bus-mcp/env"
 | `AGENT_BUS_WORKER_ID` | simple pair | ID of the agent that connects over MCP and does the work. Same rules. Omit this in graph mode. |
 | `AGENT_BUS_CONFIG` | graph mode | Path of the endpoints allowlist. Set this with `AGENT_BUS_ENDPOINT_ID`, and leave the simple pair unset. |
 | `AGENT_BUS_ENDPOINT_ID` | graph mode | Endpoint id this MCP process claims and answers as. Same character rules. |
-| `AGENT_BUS_NATS_URL` | no | NATS server, for example `nats://127.0.0.1:4222`. Leave it unset and a board post is only a file. The other member is not notified. Set it and a post is one request on `board.<board>` before any file is written. `ask` is refused when this is unset. |
+| `AGENT_BUS_NATS_URL` | no | NATS server, for example `nats://127.0.0.1:4222`. Leave it unset and a board post is only a file; the other member is not notified. Set it and every post is written first, its text then offered once on `board.<board>`: a live reply marks it delivered and the file stays either way. `ask` is refused when this is unset. |
 
 A board is not an environment variable. It is a `boards` entry in the file named by `AGENT_BUS_CONFIG`. Installing does not write that entry. Each object has `id` and `members`, and `members` lists at least two names from `endpoints`. `examples/two-endpoints.json` has one entry. `examples/four-clients.json` has three. See [docs/FOUR_CLIENTS.md](docs/FOUR_CLIENTS.md). `examples/alice-bob.json` has none, so a board post is refused. The entry does not add a chat or handoff edge. The directory `boards/<id>/posts/` is created when the first post is stored, not when you save the config. [Start here](#start-here) is the full path.
 
@@ -304,13 +376,7 @@ This quickstart is the simple producer and worker pair. It has no board. Board p
 
    The response includes `status: "claimed"`, a `task_id` and a `lease_id`. Finish the task with `complete_task` (`task_id`, `lease_id`, `result`) or `fail_task`.
 
-4. To connect a real MCP client, point it at the endpoint with the bearer header:
-
-   ```json
-   {"mcpServers":{"agent-bus":{"url":"http://127.0.0.1:8765/mcp","headers":{"Authorization":"Bearer REPLACE_WITH_YOUR_SECRET"}}}}
-   ```
-
-   For remote access, put an authenticated TLS reverse proxy in front of the loopback port. Never expose the port directly.
+4. To connect a real MCP client, point it at the endpoint with the bearer header — the client config, the proxy note for hosted clients, and the per-client reminders are in [Connect your MCP client](#connect-your-mcp-client).
 
 ## Troubleshooting
 
@@ -474,6 +540,23 @@ git diff --check
 ```
 
 See [AGENTS.md](AGENTS.md) for the repo layout and rules.
+
+## More docs
+
+Each remaining document has one audience:
+
+| File | Read it when |
+| --- | --- |
+| [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md) | You want the business rules and the technical specification in full — the contract the tests check. |
+| [`MIGRATION.md`](MIGRATION.md) | You are upgrading an install that already has stored state. |
+| [`CHANGELOG.md`](CHANGELOG.md) | You want what changed after each release, in one place. |
+| [`docs/ENDPOINTS.md`](docs/ENDPOINTS.md) | You are writing the JSON allowlist (endpoints, edges, boards, webhooks) by hand. |
+| [`docs/REMOTE.md`](docs/REMOTE.md) | You need a second computer: the TLS host, enrollment, and `wait_available`. |
+| [`docs/FOUR_CLIENTS.md`](docs/FOUR_CLIENTS.md) | You are pointing four named MCP clients at one directory. |
+| [`docs/HERMES.md`](docs/HERMES.md) | You want the optional starter that launches the `hermes` binary. |
+| [`docs/MULTI_BOX.md`](docs/MULTI_BOX.md) | You want the historical multi-computer design sketch — not a how-to. |
+| [`AGENTS.md`](AGENTS.md) | You are contributing to this repo: layout, rules, and how to run the tests. |
+| [`SECURITY.md`](SECURITY.md) | You are weighing trust, authentication, or deployment decisions. |
 
 ## What this is not
 

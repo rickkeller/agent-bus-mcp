@@ -21,7 +21,7 @@ On main after tag `v0.4.0`. That tag was not moved, and the package version is s
 - `examples/four-clients.json` and `docs/FOUR_CLIENTS.md` are an example of three endpoints and three boards. Grok Bot, Claude Code, Cursor, and Hermes Agent are clients. The endpoint ids are assistant, coder, and orchestrator. The file does not start those products.
 - A refused tool call returns the request id and no result. A request whose id cannot be read still uses a null id.
 - Sample endpoint names in the docs and examples are alice and bob. They are not installed programs.
-- `post_board` says an answer returns delivered and writes no post file.
+- `post_board` says an answer returns delivered and writes no post file. (Superseded in the current tree: the post is now always written first and stays on the board; see the first bullet of this section.)
 - Public requirements use generic endpoint words. The accepted rules are unchanged. The house endpoint names are not in that file. Hermes remains only where it names the optional starter binary.
 - TS-6 says the remote host is the only writer of the directory it serves. On one machine the endpoint command and the MCP server also write the state directory they are given.
 - TS-13 says nobody subscribed returns at once. The 2 second wait is only when a listener is subscribed and does not reply.

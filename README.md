@@ -1,6 +1,6 @@
 # Agent Bus MCP
 
-A local durable bus where configured endpoints can ask short questions and hand off bounded work. Package version 0.4.0 in this tree is this publication. The previous public release remains `v0.3.0`.
+Package version 0.4.0 in this tree; `CHANGELOG.md` lists what changed in and after each release.
 
 Agent Bus MCP is a small, local, authenticated [MCP](https://modelcontextprotocol.io) server: one AI agent hands bounded tasks and short questions to other agents over a durable on-disk queue. It runs on one machine, keeps every message as a file, and never launches an agent by itself. To see two agents exchange a post, a task, and a result in about five minutes, go straight to [Start here](#start-here).
 
@@ -17,7 +17,7 @@ Each term is used before and after this section; here is one place to check it.
 - **task (handoff)** — the work a promotion created: goal, optional references, a claim.
 - **claim** — the destination worker picks the task up and gets a lease.
 - **lease** — the 900-second reservation; `complete_task` and `fail_task` require it.
-- **complete / fail** — the worker closes the task with a bounded result, or with a reason.
+- **complete / fail** — the worker closes the task with a bounded result (`complete_task`), or marks it failed (`fail_task` takes no result).
 - **hint** — what `wait_unread` returns: unread board names and two flags, never text.
 - **door** — one way in: the local `agent-bus-endpoint` command, the MCP server, or the TLS host.
 - **chat (consultation)** — one short expiring question with one answer.
@@ -30,7 +30,7 @@ Four ways to start; the first is the one this README recommends.
 
 - **[Start here](#start-here)** — two endpoints, one board, one claimed task, entirely local. This is the recommended path.
 - **[Chat only: alice and bob](#chat-only-alice-and-bob)** — two agents talk, no board, no tasks.
-- **[`agent-bus setup`](#setup)** — one command that writes `~/.agent-bus` and a starter env file (a convenience wrapper over the same settings [Start here](#start-here) sets by hand).
+- **[`agent-bus setup`](#setup)** — one command that writes `~/.agent-bus` (env file, bearer, and a chat-only starter allowlist). Note: it is **not** a shortcut for [Start here](#start-here) — its starter config has no board.
 - **[Quickstart](#quickstart)** — the simple producer/worker pair: one local producer, one MCP worker, no board.
 
 The requirements and the technical specification are `docs/REQUIREMENTS.md`; `MIGRATION.md` covers upgrading an existing install. Both sit at the end under [More docs](#more-docs).
@@ -108,7 +108,7 @@ Poll again. That post is no longer unread. Call `poll_unread` when you want to s
 
 ### Turn the post into a task
 
-Only the post's author can promote it, and only to one other member of the board. North promotes; south claims and finishes the work. You already have both doors running from above.
+Only the post's author can promote it, and only to one other member of the board. North promotes with the local command; south claims on the MCP door started above.
 
 North promotes, from any shell with the local environment loaded:
 
@@ -116,7 +116,7 @@ North promotes, from any shell with the local environment loaded:
 AGENT_BUS_ENDPOINT_ID=north agent-bus-endpoint promote-board --board room --post POST_ID --key own --to south
 ```
 
-Promotion prints the task. The reply carries `task_id`, plus `board` and `post_id` — the claim includes those ids, never the post text. The same promote key returns the same task.
+Promotion prints one JSON string — the task id, for example `"task_4f3c…"` (`agent-bus-endpoint` prints it as one bare value). The `board` and `post_id` fields arrive on `claim_task`'s reply below; the post text never travels with the claim. The same promote key returns the same task id.
 
 South claims it over the MCP door that is already running as south:
 
@@ -136,7 +136,7 @@ curl -s "http://127.0.0.1:$AGENT_BUS_PORT/mcp" \
   -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"complete_task","arguments":{"task_id":"TASK_ID","lease_id":"LEASE_ID","result":"read, promoted, and acknowledged"}}}'
 ```
 
-`complete_task` returns `completed`; a wrong or stale lease is refused by name. `fail_task` takes the same ids with no result and marks the task failed. North can ask for the outcome later with `read_result(task_id)` from north's own door — only the promoting endpoint may read it.
+`complete_task` returns `completed` in its reply — the result is visible right there; a wrong or stale lease is refused by name. `fail_task` takes the same ids with no result and marks the task failed. (Later, north — the promoting endpoint — can read the outcome again with the MCP tool `read_result` from north's own server; there is no CLI shortcut, and that is beyond Start here: `docs/ENDPOINTS.md`.)
 
 That is the whole ride: post, promote, claim, complete. Everything else in this README is optional detail around those four steps.
 
@@ -200,7 +200,7 @@ Another agent notices the work by one of these three routes — pick one and run
 
 - Subscribe before the post. `examples/board_listener.py` is a small example: run it from the repo, and every post's text reaches your program live (the post file is always written too, so nothing is lost when the listener is down). The script does not launch an agent.
 - Call `wait_available` from a process that stays connected to the TLS host. The call returns a hint. It does not start your agent. That tool is not on the local MCP server. See [docs/REMOTE.md](docs/REMOTE.md).
-- Call `poll_unread` on a timer you run, then `ack_board`. This package does not run the timer. This sees a stored post, so leave the NATS listener stopped when you want the file.
+- Call `poll_unread` on a timer you run, then `ack_board`. This package does not run the timer, and it always sees every stored post — with or without a NATS listener.
 
 Four products on one directory are written up in [docs/FOUR_CLIENTS.md](docs/FOUR_CLIENTS.md). The allowlist is `examples/four-clients.json`. The endpoint ids are `assistant`, `coder`, and `orchestrator`. The boards are `ops`, `desk`, and `bench`. Grok Bot is `assistant`. Cursor and Claude Code are two clients of `coder`. Hermes Agent is `orchestrator`. The file is an example. It does not start those products.
 

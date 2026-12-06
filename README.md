@@ -41,6 +41,8 @@ One computer. Two endpoints, `north` and `south`. One board, `room`. Follow this
 
 Python 3.11 or newer. On Debian and Ubuntu, install the `python3-venv` package before `python3 -m venv`. The base `python3` package does not include it.
 
+> **Step 0 — the venv comes first.** Create the virtual environment before anything else and run every later command with it active (`source .venv/bin/activate`). Installing against the system Python fails on macOS (`externally-managed-environment`), and if pip ever falls back to a user install, its scripts land in `$HOME/.local/bin` instead of a venv — put that on `PATH`.
+
 ```sh
 git clone https://github.com/rickkeller/agent-bus-mcp.git agent-bus-mcp
 cd agent-bus-mcp
@@ -52,6 +54,7 @@ cp examples/two-endpoints.json "$HOME/.config/agent-bus-mcp/endpoints.json"
 chmod 600 "$HOME/.config/agent-bus-mcp/endpoints.json"
 export AGENT_BUS_STATE_DIR="$HOME/.local/state/agent-bus-mcp"
 export AGENT_BUS_CONFIG="$HOME/.config/agent-bus-mcp/endpoints.json"
+export PIP_DISABLE_PIP_VERSION_CHECK=1   # pip's self-version check stalls or crashes in fresh homes and eats whole tool calls
 unset AGENT_BUS_PRODUCER_ID AGENT_BUS_WORKER_ID AGENT_BUS_NATS_URL
 ```
 
@@ -139,6 +142,18 @@ curl -s "http://127.0.0.1:$AGENT_BUS_PORT/mcp" \
 `complete_task` returns `completed` in its reply — the result is visible right there; a wrong or stale lease is refused by name. `fail_task` takes the same ids with no result and marks the task failed. (Later, north — the promoting endpoint — can read the outcome again with the MCP tool `read_result` from north's own server; there is no CLI shortcut, and that is beyond Start here: `docs/ENDPOINTS.md`.)
 
 That is the whole ride: post, promote, claim, complete. Everything else in this README is optional detail around those four steps.
+
+The same doors, as one row per call with its arguments — the exact shapes `poll_unread`, `ack_board`, `claim_task`, `complete_task`, and `read_result` expect:
+
+| tool | arguments | which door |
+| --- | --- | --- |
+| `poll_unread` | `{"board": "…"}` | that endpoint's own door |
+| `ack_board` | `{"board": "…", "posts": ["post_…"]}` | that endpoint's own door |
+| `claim_task` | `{}` | the claimant's door |
+| `complete_task` | `{"task_id": "…", "lease_id": "…", "result": "≤ 2048 bytes"}` | the claimant's door, the exact active lease |
+| `fail_task` | `{"task_id": "…", "lease_id": "…"}` | the claimant's door |
+| `read_result` | `{"task_id": "…"}` | the promoting endpoint's own door only |
+
 
 A graph-bound server can also `post_board`, `read_board`, and `promote_board` as its own endpoint. It cannot post as a different endpoint. The simple producer/worker pair has no board and refuses the board tools. Promotion rules are in `docs/ENDPOINTS.md`.
 
@@ -297,6 +312,8 @@ One state directory is the shared bus. Each process is bound to one endpoint id,
 ## Install
 
 [Start here](#start-here) already installs the package and copies a board config. Installing does not create a board. The block below is the same install, plus the test extra.
+
+> **Step 0 — the venv comes first.** Create the virtual environment before anything else and run every later command with it active (`source .venv/bin/activate`). Installing against the system Python fails on macOS (`externally-managed-environment`), and if pip ever falls back to a user install, its scripts land in `$HOME/.local/bin` instead of a venv — put that on `PATH`.
 
 ```sh
 git clone https://github.com/rickkeller/agent-bus-mcp.git agent-bus-mcp

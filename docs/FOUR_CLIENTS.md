@@ -2,7 +2,7 @@
 
 One state directory. Three endpoint ids. Four products can call the bearer MCP server. The allowlist is [`examples/four-clients.json`](../examples/four-clients.json). It is an example. Copy it the way the README section Start here copies `examples/two-endpoints.json`, into a config file of your own. Leave `AGENT_BUS_PRODUCER_ID` and `AGENT_BUS_WORKER_ID` unset. Graph mode is `AGENT_BUS_CONFIG` plus `AGENT_BUS_ENDPOINT_ID`. A directory that already has a different `policy.json` is refused, so use a fresh state directory.
 
-The products are Grok Bot, Claude Code, Cursor, and Hermes Agent. The bus stores the endpoint id. It does not store the product name. This package does not start Grok Bot, Claude Code, or Cursor, and it has not been tested with them. The optional Hermes starter is [`docs/HERMES.md`](HERMES.md). It is not required for these tools.
+The products are Grok Bot, Claude Code, Cursor, and Hermes Agent. The bus stores the endpoint id. It does not store the product name. This package does not start Grok Bot, Claude Code, or Cursor. Grok Bot, Claude Code, and Cursor are used with this package in daily operation: Grok Bot as the hosted `assistant` behind an authenticated TLS proxy, Claude Code and Cursor as endpoints, as written below. Every other client is untested, and a client that requires Streamable HTTP with SSE cannot connect to this door (the README names that boundary). The optional Hermes starter is [`docs/HERMES.md`](HERMES.md). It is not required for these tools.
 
 | Endpoint | Who calls that process | Boards |
 | --- | --- | --- |

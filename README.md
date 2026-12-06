@@ -157,6 +157,27 @@ Per client, in short:
 - **Needs a server-sent stream:** a client that requires Streamable HTTP with SSE cannot connect to this door; see [Protocol boundary](#protocol-boundary).
 - **Keep the secret with the client:** the bearer goes in the client's own private config, not in shared files.
 
+## Works with Grok
+
+Agent Bus is a standard MCP server. It does not care which model a client uses. Point Grok Bot, or any other MCP client that can send a bearer `POST` to `/mcp`, at a running endpoint. The bus stores the endpoint id, not the product name, so the same server works with other clients too.
+
+Grok Bot is a hosted client, so it cannot reach `127.0.0.1`. Put an authenticated TLS reverse proxy in front of the loopback port and give Grok Bot the proxy's `https` URL. A walkthrough that uses Grok Bot as the `assistant` endpoint, with other MCP clients on `coder` and `orchestrator`, is in [docs/FOUR_CLIENTS.md](docs/FOUR_CLIENTS.md). The maintainer runs this door in daily operation with Grok Bot on the proxy, beside Claude Code and Cursor as endpoints.
+
+```json
+{
+  "mcpServers": {
+    "agent-bus": {
+      "url": "https://REPLACE_WITH_OPERATOR_PROXY/mcp",
+      "headers": {
+        "Authorization": "Bearer REPLACE_WITH_OPERATOR_GENERATED_TOKEN"
+      }
+    }
+  }
+}
+```
+
+Keep the bearer in the client's private config, not in a shared file. A client that requires Streamable HTTP with SSE cannot use this door; see [Protocol boundary](#protocol-boundary).
+
 ## How the other side sees a post
 
 Every post is first written as a file under `boards/<id>/posts/`, with a post id and a seq. That write is the delivery that always happens. On its own, the bus does not send south a message, start south, or open a connection to south. South learns about the post by calling `read_board` or `poll_unread` (or `read-board` on the command line), then calls `ack_board` with those post ids.

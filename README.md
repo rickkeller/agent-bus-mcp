@@ -168,7 +168,7 @@ Point any MCP client at the running server. On one machine the client config is 
 Per client, in short:
 
 - **On this machine:** use `http://127.0.0.1:$AGENT_BUS_PORT/mcp`; the client speaks plain JSON-RPC POST.
-- **Hosted (not on this machine):** a hosted client cannot reach `127.0.0.1`. Put an authenticated TLS reverse proxy in front of the loopback port and give the client the proxy's `https` URL — never the raw port. `docs/FOUR_CLIENTS.md` walks this proxy shape with a hosted client ([Grok Bot](docs/FOUR_CLIENTS.md)).
+- **Hosted (not on this machine):** a hosted client cannot reach `127.0.0.1`. The doors bind loopback only — any cross-machine use requires the host-side proxy: run it on the server machine, in front of the loopback door, and give the client the proxy's `https` URL — never the raw port. The walkthrough is in [docs/REMOTE.md](docs/REMOTE.md); [docs/FOUR_CLIENTS.md](docs/FOUR_CLIENTS.md) walks this proxy shape with a hosted client
 - **Needs a server-sent stream:** a client that requires Streamable HTTP with SSE cannot connect to this door; see [Protocol boundary](#protocol-boundary).
 - **Keep the secret with the client:** the bearer goes in the client's own private config, not in shared files.
 

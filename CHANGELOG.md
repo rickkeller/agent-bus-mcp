@@ -1,8 +1,10 @@
 # Changelog
 
-## After 0.4.0
+## 0.5.0
 
-On main after tag `v0.4.0`. That tag was not moved, and the package version is still 0.4.0.
+Tag `v0.5.0`.
+
+- The package version and the README banner move to 0.5.0. The README and `docs/REMOTE.md` are now the agreed shared text with the private development tree: one install story on both sides; the private-only sections stay in that tree.
 
 - The word filter on board posts and handed-off items is gone. A post is refused only for size, membership, an empty or bad key, or (for a handed-off item) a control character.
 - A board post may be 8192 bytes. Results, questions, and answers stay at 2048 bytes.

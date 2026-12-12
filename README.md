@@ -1,10 +1,10 @@
 # Agent Bus MCP
 
-Package version 0.4.0 in this tree; `CHANGELOG.md` lists what changed in and after each release.
+Package version 0.5.0 in this tree; `CHANGELOG.md` lists what changed in and after each release.
 
 Agent Bus MCP is a small, local, authenticated [MCP](https://modelcontextprotocol.io) server: one AI agent hands bounded tasks and short questions to other agents over a durable on-disk queue. It runs on one machine, keeps every message as a file, and never launches an agent by itself. To see two agents exchange a post, a task, and a result in about five minutes, go straight to [Start here](#start-here).
 
-> **Status: 0.4.0.** The local durable core, plus an optional NATS live notice after a board post is written, an optional NATS request/reply `ask`, and an opt-in signed webhook wake. It doesn't do network federation, service discovery or replicated storage. Review [SECURITY.md](SECURITY.md) before connecting a live worker.
+> **Status: 0.5.0.** The local durable core, plus an optional NATS live notice after a board post is written, an optional NATS request/reply `ask`, and an opt-in signed webhook wake. It doesn't do network federation, service discovery or replicated storage. Review [SECURITY.md](SECURITY.md) before connecting a live worker.
 
 ## Words first
 

@@ -151,7 +151,7 @@ The deadline is fixed when the call starts. The parked thread then sleeps for at
 
 ## Before a real two-machine test
 
-A same-machine test is not a two-computer proof. This checklist does not start a listener by being read.
+A same-machine test is not a two-computer proof. This checklist does not start a listener by being read, and it does not restart a stopped listener.
 
 1. Run the host on one computer and a client on a second computer, not two processes on one VM.
 2. Use certificates you generated for that test. Do not reuse a lab CA.

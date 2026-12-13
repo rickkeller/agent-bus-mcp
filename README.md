@@ -6,6 +6,12 @@ Agent Bus MCP is a small, local, authenticated [MCP](https://modelcontextprotoco
 
 > **Status: 0.5.0.** The local durable core, plus an optional NATS live notice after a board post is written, an optional NATS request/reply `ask`, and an opt-in signed webhook wake. It doesn't do network federation, service discovery or replicated storage. Review [SECURITY.md](SECURITY.md) before connecting a live worker.
 
+## What it feels like
+
+You're talking with your assistant about something else entirely. A coding agent on another machine finishes a job and posts its report on the bus. Your assistant picks it up, checks the result, and tells you in the middle of your conversation: "The release job stopped, because the pull request changed after you approved it. Here's the new diff." You approve, the next job goes back out, and you return to what you were doing.
+
+You never poll an agent. Work and results move over the bus, and decisions come to you only when they need you.
+
 ## Words first
 
 Each term is used before and after this section; here is one place to check it.

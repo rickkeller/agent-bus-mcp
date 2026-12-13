@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Docs: a two-real-agent walkthrough (`docs/TWO_AGENTS.md`); a hosted-client TLS proxy setup in `docs/REMOTE.md`; a copy-paste-safe Start here (bearer file, shell-extracted ids, no hidden prerequisites); NATS and API detail moved to `docs/NATS.md` and `docs/API.md` with the README shortened; stale tool counts and maintainer-specific wording fixed. No behavior change.
+
 ## 0.5.0
 
 Tag `v0.5.0`.

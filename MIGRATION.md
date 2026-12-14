@@ -30,7 +30,7 @@ There is no automatic migration command. Do not delete the old directory as part
 
 ## What changes
 
-- In 0.2.0, `tools/list` grew from five names to eleven. The simple pair still lists the board tools and refuses to run them. 0.3.0 added `ask`, so a current server lists twelve names in both modes. Clients that assume five names, or eleven, need to tolerate twelve. The check further down that saw eleven names was run against 0.2.0.
+- In 0.2.0, `tools/list` grew from five names to eleven. The simple pair still lists the board tools and refuses to run them. 0.3.0 added `ask`, so a then-current server listed twelve names in both modes. `wait_unread` came later; a current server lists thirteen. Clients that assume five names, eleven, or twelve need to tolerate thirteen. The check further down that saw eleven names was run against 0.2.0.
 - A promoted task's claim can include `board` and `post_id`. An ordinary task from the simple pair does not.
 - Graph mode sets `AGENT_BUS_CONFIG` and `AGENT_BUS_ENDPOINT_ID` and leaves the simple-pair ids unset. Setting both modes at once is refused.
 - New state appears only when those features are used: board files, enrollment, and remote call records. A 0.1.0 process was not tested against a directory a 0.2.0 process has written.
@@ -48,4 +48,4 @@ Generate certificates for a test when that test needs them. Keep each private ke
 
 ## Not proven
 
-A 0.1.0-shaped client was run against a fresh 0.2.0 simple-pair server on loopback. `claim_task`, `complete_task`, `claim_question`, and `answer_question` used the old arguments and succeeded. The ordinary claim did not include `board` or `post_id`. `tools/list` returned eleven names, not five. That eleven is the 0.2.0 list. A current server returns twelve, because `ask` was added in 0.3.0. After that server stopped, a 0.1.0 process opened the same directory and read the completed result and the answer. That was not a pre-existing 0.1.0 directory, not graph mode, and not the TLS door. A two-computer deployment was not rerun. A model was not called. A person who is not the author has not been shown to onboard from these docs alone.
+A 0.1.0-shaped client was run against a fresh 0.2.0 simple-pair server on loopback. `claim_task`, `complete_task`, `claim_question`, and `answer_question` used the old arguments and succeeded. The ordinary claim did not include `board` or `post_id`. `tools/list` returned eleven names, not five. That eleven is the 0.2.0 list. A current server returns thirteen, because `wait_unread` was added after `ask`. After that server stopped, a 0.1.0 process opened the same directory and read the completed result and the answer. That was not a pre-existing 0.1.0 directory, not graph mode, and not the TLS door. A two-computer deployment was not rerun. A model was not called. A person who is not the author has not been shown to onboard from these docs alone.

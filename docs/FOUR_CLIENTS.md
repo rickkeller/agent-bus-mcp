@@ -49,7 +49,7 @@ One MCP process is one endpoint. Run three processes. They share the state direc
 
 This repository records one client shape, in the README Quickstart. It does not record a config file, a flag, or a connector schema for Grok Bot, Claude Code, Cursor, or Hermes Agent. Use the shape below when the product accepts a URL and a bearer header. Keep the bearer in that product's private config. A client that needs a server-sent event stream cannot connect. See the README section Protocol boundary.
 
-A client on the same machine uses `http://127.0.0.1:PORT/mcp`. A hosted client is not on that loopback interface. Put an authenticated TLS reverse proxy in front of the loopback port and give the client the proxy's `https` URL. Do not publish the port. The TLS host in [`docs/REMOTE.md`](REMOTE.md) is a different door: one enrolled certificate per endpoint, and `agent-bus-remote-call`.
+A client on the same machine uses `http://127.0.0.1:PORT/mcp`. A hosted client is not on that loopback interface. Put an authenticated TLS reverse proxy in front of the loopback port and give the client the proxy's `https` URL. Do not publish the port. The TLS host in [`docs/REMOTE.md`](REMOTE.md) is a different door: one enrolled certificate per endpoint, and `agent-bus-remote-call`. A minimal proxy setup is in [docs/REMOTE.md](REMOTE.md#hosted-mcp-client-through-an-operator-tls-proxy).
 
 ### Grok Bot, endpoint `assistant`
 

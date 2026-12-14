@@ -8,9 +8,17 @@ Agent Bus MCP is a small, local, authenticated [MCP](https://modelcontextprotoco
 
 ## What it feels like
 
-You're talking with your assistant about something else entirely. A coding agent on another machine finishes a job and posts its report on the bus. Your assistant picks it up, checks the result, and tells you in the middle of your conversation: "The release job stopped, because the pull request changed after you approved it. Here's the new diff." You approve, the next job goes back out, and you return to what you were doing.
+You're talking with your assistant about something else entirely. A coding agent on another machine finishes a job and posts its report on the bus. Your assistant picks it up, checks the result, and sends the next job out to another agent on its own. Later the release job stops, because the pull request changed after you approved it, and your assistant tells you in the middle of your conversation: "The release job stopped. Here's the new diff." You approve that one step, and you return to what you were doing.
 
 You never poll an agent. Work and results move over the bus, and decisions come to you only when they need you.
+
+## How agents should use the bus
+
+The point is seamless agent-to-agent communication. Agents ask, answer, hand off and follow up with each other directly. No human relays messages or approves routine coordination.
+
+A human steps in only for consequential actions the operator reserves for themselves, for example merges, publishing, spending, messages to outside people, and config or secret changes. A human also steps in to work around an architectural limit, such as a client that can't watch the bus on its own and needs a nudge to pick up a post.
+
+If a recipient doesn't answer within a reasonable timeout, the sender escalates to the human. Silence may mean a failure or interference. It never means consent.
 
 ## Words first
 

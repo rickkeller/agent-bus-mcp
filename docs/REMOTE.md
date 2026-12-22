@@ -4,13 +4,64 @@ A one-machine install uses the README section Start here and does not need this 
 
 One process on one machine owns the state directory. Other processes, including a later process on another computer, call it over TLS. They do not mount the directory.
 
-This repository's tests run the host and the clients as separate processes on one virtual machine. That is not a two-physical-machine proof.
+This repository's tests run the host and the clients as separate processes on one machine. That is not a two-physical-machine proof.
 
 ## What the first slice does
 
 The host checks a client certificate against `enrollment.json`. The fingerprint maps to exactly one endpoint id. The request body cannot choose a different id. A board post still does not create a task. Only the author can promote, and only to one other member. `read_board` and `poll_unread` do not acknowledge. `ack_board` names post ids. `claim_task` with the same `request_id` returns the same lease. `resume_leases` lists this endpoint's unexpired leases after a lost response. `read_result` returns one promoted task's status and stored result, but only to the endpoint that promoted the post which created that task; every other endpoint and every task that was not promoted from a board are refused. Pages stay at most 20 posts. The body limit is 16 KiB and the client timeout defaults to 5 seconds.
 
 The simple local MCP server has the same `read_result` tool with the same promoting-endpoint rule. `agent-bus-endpoint` is unchanged. Chat and questions are not on this door. There is no webhook and no timer.
+
+## Hosted MCP client through an operator TLS proxy
+
+This section is for a hosted MCP client — one that runs outside this machine
+and can only be given an HTTPS URL. It is not the mutual-TLS host below. The
+bus does not ship a proxy; the operator supplies one.
+
+The bus server stays on loopback with its bearer. The proxy listens on an
+address the hosted client can reach, terminates TLS, and forwards to
+`127.0.0.1:8765`. It must pass the `Authorization` header and the request
+body unchanged, and it must not put an interactive login in front of `/mcp`
+that the client cannot complete. The bearer is the authentication; the
+proxy is the transport.
+
+Example with Caddy on the server machine. Replace the hostname and port:
+
+```
+bus.example.com {
+    reverse_proxy 127.0.0.1:8765
+}
+```
+
+Caddy obtains and renews a certificate for a public DNS name when ports 80
+and 443 are reachable. For a private name, supply a certificate:
+
+```
+bus.example.com {
+    tls /etc/caddy/bus.crt /etc/caddy/bus.key
+    reverse_proxy 127.0.0.1:8765
+}
+```
+
+Caddy passes the `Authorization` header by default. Other proxies work
+under the same rules. Do not expose the raw loopback port, do not disable
+the bearer, and keep the bus bound to loopback. If the proxy is reachable
+from the internet, the bearer is the only credential between the internet
+and your bus: use a long random token, restrict source addresses where you
+can, and prefer a private network.
+
+Verify from another machine, with the same bearer value the server reads:
+
+```sh
+curl -s https://bus.example.com/mcp \
+  -H "Authorization: Bearer $AGENT_BUS_BEARER_SECRET" \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"ping"}'
+```
+
+A valid bearer returns a JSON-RPC result. No bearer or a wrong one returns
+HTTP 401 with an empty body. A client that requires SSE cannot use this door
+even through the proxy.
 
 ## Operator files
 
@@ -145,9 +196,17 @@ The result is `ready` or `timeout`. `unread_boards` lists at most 20 board names
 
 This is level-triggered. While the unread post or the lease remains, every call returns `ready` immediately. Acknowledge, claim, or resume before waiting again, or the client will spin. A timeout writes nothing. Disconnect and host restart acknowledge nothing. After restart, a new call sees the durable unread posts and leases that are still there.
 
-The host keeps one parked wait per endpoint and at most 32 for the process (`AGENT_BUS_WAIT_CAP` may lower that, not raise it). A call that is already `ready` does not take a slot, and a parked wait does not hold the queue lock, so post, poll, ack, and claim continue. A second parked wait for the same endpoint is refused. That refusal does not extend the parked call. Retry it with backoff; the parked call still ends at its own deadline.
+The host keeps one parked wait per endpoint and at most 32 for the process (`AGENT_BUS_WAIT_CAP` may lower that, not raise it). A call that is already `ready` does not take a slot, and a parked wait does not hold the queue lock, so post, poll, ack, and claim continue. A second parked wait for the same endpoint is refused.
 
-The deadline is fixed when the call starts. The parked thread then sleeps for at most five seconds at a time, and for less when that would pass the deadline. Those sleeps are not restarted from the moment of a disconnect, and they do not move the deadline. At the end of each sleep the host checks enrollment and whether the TLS peer has closed. A detected close releases the slot and returns a bare `request refused`, with no board names or flags. The release runs before that response is written, including when the call fails. If the close is not visible on that look, the slot remains until a later look or the original deadline, whichever comes first. The hard bound is the original deadline. Five seconds is the maximum server sleep between looks, not a promise that another machine's clock will see the slot free within five seconds of the kill. Connecting again, and that new call's own `--wait-seconds`, are outside the sleep. A lease that expires during a sleep becomes `claimable` on the next look, without a background sweeper. Revocation is read on the same looks; a revoked caller gets a bare `request refused` and no hint.
+That refusal does not extend the parked call. Retry it with backoff; the parked call still ends at its own deadline.
+
+The deadline is fixed when the call starts. The parked thread then sleeps for at most five seconds at a time, and for less when that would pass the deadline. Those sleeps are not restarted from the moment of a disconnect, and they do not move the deadline. At the end of each sleep the host checks enrollment and whether the TLS peer has closed. A detected close releases the slot and returns a bare `request refused`, with no board names or flags.
+
+ The release runs before that response is written, including when the call fails. If the close is not visible on that look, the slot remains until a later look or the original deadline, whichever comes first. The hard bound is the original deadline.
+
+Five seconds is the maximum server sleep between looks, not a promise that another machine's clock will see the slot free within five seconds of the kill. Connecting again, and that new call's own `--wait-seconds`, are outside the sleep. A lease that expires during a sleep becomes `claimable` on the next look, without a background sweeper.
+
+ Revocation is read on the same looks; a revoked caller gets a bare `request refused` and no hint.
 
 ## Before a real two-machine test
 

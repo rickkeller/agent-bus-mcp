@@ -6,7 +6,7 @@ Lines accepted after the 2026-10-22 list are dated below. This file has two sect
 
 Accepted 2026-10-22. Later lines record a later acceptance. They do not rewrite the 2026-10-22 list.
 
-Public wording, 2026-11-20. The house endpoint names are not used in this file. The accepted rules are unchanged. Hermes remains only where it names the optional starter binary.
+Public wording, 2026-11-20. Maintainer-specific endpoint names are not used in this file. The accepted rules are unchanged. Hermes remains only where it names the optional starter binary.
 
 ### Accepted 2026-10-22
 
@@ -36,7 +36,7 @@ BR-10. Accepted 2026-11-05. The addressed endpoint owns that handoff. There is n
 
 BR-11. Accepted 2026-11-06. A board is a named list of two or more installer-chosen endpoints. A pair is a board of two. A non-member cannot read or post. A post does not own work. This amends BR-8: a member board is allowed. A public room is not.
 
-BR-12. Accepted 2026-11-06. The product is two installer-chosen endpoints, not a house pair. The claim of a promoted post includes the board and the post id. The claimer does not parse the goal and does not open a side file.
+BR-12. Accepted 2026-11-06. The product is two installer-chosen endpoints, not one fixed pair. The claim of a promoted post includes the board and the post id. The claimer does not parse the goal and does not open a side file.
 
 BR-13. Accepted 2026-11-06. Only the author can promote a post, and only to one other member who is an allowlisted handoff target. A second owner, a second promote key, a non-author, or a destination outside the board is refused.
 
@@ -48,7 +48,7 @@ BR-16. Accepted 2026-11-07. One process owns the state directory. Another proces
 
 BR-17. Accepted 2026-11-07. A connected client may hold a call until this endpoint has something to read, claim, or resume. That hold is a hint. It does not acknowledge, claim, dial out, or start a stopped agent.
 
-BR-18. Accepted 2026-11-07. A separate local process may wait as one endpoint and start only an operator-approved Hermes gateway run. Bus text is not a prompt. This repository does not name a house product.
+BR-18. Accepted 2026-11-07. A separate local process may wait as one endpoint and start only an operator-approved Hermes gateway run. Bus text is not a prompt. This repository does not name a specific product.
 
 BR-19. Accepted 2026-11-08. That same process may instead start one documented Hermes foreground turn when the hint says a handoff can be claimed or this endpoint already holds a lease. The turn is `hermes -p PROFILE chat --oneshot --query-file PATH --source tool`. The query file is the operator's. The hint is not copied into it. Unread chat alone does not start the turn. The process still does not claim, acknowledge, or send anywhere but the bus host it was configured to call. A model finishing the handoff is not this requirement.
 
@@ -97,7 +97,7 @@ TS-6. Cites BR-16. `agent-bus-remote` listens on an explicit IPv4 address, defau
 
 TS-7. Cites BR-17. `wait_available` holds an already-open mutual-TLS call for 1 to 25 seconds. The result is `ready` or `timeout`. The hint lists at most 20 board names and two flags, `claimable` and `holding_lease`. It contains no post text, task id, goal, or lease id. The host keeps one parked wait per endpoint and at most 32 for the process. A second parked wait for the same endpoint is refused. Disconnect and restart acknowledge nothing.
 
-TS-8. Cites BR-18. `hermes_adapter` is not part of the host. It waits with one endpoint's certificate and, on a ready hint, starts one argv from the operator's JSON file. The gateway forms are `hermes -p PROFILE gateway run --force` and `hermes gateway run` with no profile. On Hermes v0.23.0 a named profile's `gateway run` without `--force` exits 78. The adapter refuses `chat -q`, `-z`, `gateway start`, `gateway stop`, `gateway restart`, and `--all`. The one accepted turn is TS-9. It does not append hint text, acknowledge, claim, or signal a process it did not start. A revoked certificate does not start the process. No house profile name is stored.
+TS-8. Cites BR-18. `hermes_adapter` is not part of the host. It waits with one endpoint's certificate and, on a ready hint, starts one argv from the operator's JSON file. The gateway forms are `hermes -p PROFILE gateway run --force` and `hermes gateway run` with no profile. On Hermes v0.23.0 a named profile's `gateway run` without `--force` exits 78. The adapter refuses `chat -q`, `-z`, `gateway start`, `gateway stop`, `gateway restart`, and `--all`. The one accepted turn is TS-9. It does not append hint text, acknowledge, claim, or signal a process it did not start. A revoked certificate does not start the process. No maintainer-specific profile name is stored.
 
 TS-9. Cites BR-19. The turn argv is `hermes -p PROFILE chat --oneshot --query-file PATH --source tool`, with `--profile` or `--profile=PROFILE` in place of `-p PROFILE`. `PATH` is absolute, 4096 characters or fewer, and uses only letters, digits, `/`, `.`, `_`, and `-`. The adapter starts it only when `claimable` or `holding_lease` is true. It requires the path to be a regular file and not a symlink. It does not check the file mode or decide whether the operator trusts the text, and it does not read or write that file. A ready hint that does not start a turn still waits out `backoff_seconds` before the next `wait_available`. A timeout does not add that wait. `max_turns` is 1 to 8 and defaults to 1. `turn_timeout_seconds` is 1 to 300 and defaults to 120. Those two keys are refused on a gateway argv. A non-zero exit counts toward `max_spawn_failures`. A process that is still alive is left running, and a second turn is not started in this process. A second adapter process is outside that guard. Synthetic tests of this argv are not a model acceptance.
 
